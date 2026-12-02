@@ -1,3 +1,5 @@
+'use client';
+
 import React from 'react';
 import { FilePlus2, Printer, Save } from 'lucide-react';
 
@@ -7,6 +9,7 @@ export function BottomActionBar({
   onNewBill,
   onSaveBill,
   onPrintInvoice,
+  isSaving = false,
 }) {
   return (
     <div className="no-print mt-6 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4 bg-slate-900 p-4 rounded-2xl shadow-xl border border-slate-800">
@@ -18,7 +21,6 @@ export function BottomActionBar({
           </span>
         </div>
 
-        {/* Paper Format Selector (A4 vs 80mm Receipt) */}
         <div className="inline-flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800 self-start sm:self-auto">
           <button
             type="button"
@@ -49,7 +51,8 @@ export function BottomActionBar({
         <button
           type="button"
           onClick={onNewBill}
-          className="flex-1 sm:flex-initial flex items-center justify-center gap-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold px-5 py-3 rounded-xl transition cursor-pointer text-sm"
+          disabled={isSaving}
+          className="flex-1 sm:flex-initial flex items-center justify-center gap-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold px-5 py-3 rounded-xl transition cursor-pointer text-sm disabled:opacity-50"
         >
           <FilePlus2 className="w-4 h-4 text-amber-400" />
           <span>New Bill</span>
@@ -58,16 +61,18 @@ export function BottomActionBar({
         <button
           type="button"
           onClick={onSaveBill}
-          className="flex-1 sm:flex-initial flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-5 py-3 rounded-xl shadow-md transition cursor-pointer text-sm"
+          disabled={isSaving}
+          className="flex-1 sm:flex-initial flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-5 py-3 rounded-xl shadow-md transition cursor-pointer text-sm disabled:opacity-50"
         >
           <Save className="w-4 h-4" />
-          <span>Save Bill</span>
+          <span>{isSaving ? 'Saving...' : 'Save Bill'}</span>
         </button>
 
         <button
           type="button"
           onClick={onPrintInvoice}
-          className="w-full sm:w-auto flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black px-7 py-3 rounded-xl shadow-lg shadow-amber-500/20 transition cursor-pointer text-base"
+          disabled={isSaving}
+          className="w-full sm:w-auto flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black px-7 py-3 rounded-xl shadow-lg shadow-amber-500/20 transition cursor-pointer text-base disabled:opacity-50"
         >
           <Printer className="w-5 h-5" />
           <span>Print {printFormat === 'receipt' ? '80mm Receipt' : 'A4 Invoice'}</span>

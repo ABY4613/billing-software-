@@ -1,5 +1,7 @@
+'use client';
+
 import React from 'react';
-import { MapPin, Mic, Pencil, Plus, Square, X } from 'lucide-react';
+import { MapPin, Mic, Plus, Square, X } from 'lucide-react';
 import { HondaTechLogo } from './HondaTechLogo.jsx';
 import { formatINR, roundCurrency } from '../utils/formatters.js';
 
@@ -29,12 +31,12 @@ function MicButton({ isListening, disabled, onClick, title, size = 'md' }) {
 
 export function InvoiceCard({
   settings,
-  onUpdateLogo,
-  onOpenSettings,
   invoiceNo,
   onInvoiceNoChange,
   billDate,
   onBillDateChange,
+  paymentMethod,
+  onPaymentMethodChange,
   customer,
   onCustomerChange,
   errors,
@@ -48,19 +50,16 @@ export function InvoiceCard({
   activeTarget,
   isVoiceSupported,
   onDictateField,
-  onSmartVoiceAdd,
+  onSmartVoiceCommand,
 }) {
   return (
     <div className="a4-invoice-sheet bg-slate-900 rounded-2xl p-4 sm:p-8 shadow-2xl border border-slate-800">
       {/* Workshop Brand Header */}
       <div className="print-header-divider border-b-2 border-slate-700 pb-5 mb-6 flex flex-col md:flex-row justify-between items-center md:items-start gap-5">
-        {/* Left: Logo + Shop Title & Address */}
         <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-5 text-center sm:text-left w-full md:w-auto">
           <HondaTechLogo
             customLogoData={settings.customLogoData}
             shopName={settings.shopName}
-            onLogoChange={onUpdateLogo}
-            interactive
           />
 
           <div className="min-w-0">
@@ -80,23 +79,13 @@ export function InvoiceCard({
               <MapPin className="w-3.5 h-3.5 text-red-500 no-print shrink-0" />
               <span>{settings.shopAddress}</span>
             </p>
-            <div className="print-subtext text-xs sm:text-sm font-bold text-slate-300 mt-1 flex flex-wrap items-center justify-center sm:justify-start gap-2">
-              <span>
-                Mob: <span className="text-amber-300 print-text-dark">{settings.shopPhone}</span>
-              </span>
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className="no-print inline-flex items-center gap-1 text-[11px] font-semibold text-slate-300 hover:text-amber-300 bg-slate-800 px-2 py-0.5 rounded border border-slate-700 cursor-pointer transition"
-              >
-                <Pencil className="w-2.5 h-2.5" />
-                <span>Edit Shop Info</span>
-              </button>
-            </div>
+            <p className="print-subtext text-xs sm:text-sm font-bold text-slate-300 mt-1">
+              Mob: <span className="text-amber-300 print-text-dark">{settings.shopPhone}</span>
+            </p>
           </div>
         </div>
 
-        {/* Right: Invoice Number & Date Box */}
+        {/* Invoice Number, Date & Payment Method Box */}
         <div className="print-box bg-slate-950 p-4 rounded-xl border border-slate-800 w-full md:w-auto text-center md:text-right shrink-0">
           <div className="text-xs font-extrabold text-amber-400 print-text-dark uppercase tracking-wider">
             Service / Cash Invoice
@@ -132,12 +121,28 @@ export function InvoiceCard({
           {errors.billDate && (
             <p className="no-print text-[11px] text-red-400 mt-1">{errors.billDate}</p>
           )}
+
+          <div className="no-print text-xs text-slate-300 mt-2 flex justify-center md:justify-end items-center gap-2">
+            <label htmlFor="paymentMethodSelect" className="text-slate-400">
+              Payment:
+            </label>
+            <select
+              id="paymentMethodSelect"
+              value={paymentMethod}
+              onChange={(e) => onPaymentMethodChange(e.target.value)}
+              className="font-bold text-amber-300 bg-slate-900 px-2 py-1 rounded border border-slate-700 focus:outline-none focus:border-amber-500 cursor-pointer"
+            >
+              <option value="cash">Cash</option>
+              <option value="upi">UPI</option>
+              <option value="card">Card</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
         </div>
       </div>
 
       {/* Customer & Vehicle Details Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 mb-6 print-avoid-break">
-        {/* Customer Name */}
         <div className="print-box bg-slate-950/90 p-3 rounded-xl border border-slate-800">
           <label
             htmlFor="custNameInput"
@@ -175,7 +180,6 @@ export function InvoiceCard({
           )}
         </div>
 
-        {/* Vehicle Registration No */}
         <div className="print-box bg-slate-950/90 p-3 rounded-xl border border-slate-800">
           <label
             htmlFor="vehNoInput"
@@ -213,7 +217,6 @@ export function InvoiceCard({
           )}
         </div>
 
-        {/* Bike / Scooter Model */}
         <div className="print-box bg-slate-950/90 p-3 rounded-xl border border-slate-800">
           <label
             htmlFor="vehModelInput"
@@ -246,7 +249,6 @@ export function InvoiceCard({
           </div>
         </div>
 
-        {/* Customer Mobile Number */}
         <div className="print-box bg-slate-950/90 p-3 rounded-xl border border-slate-800">
           <label
             htmlFor="custPhoneInput"
@@ -286,14 +288,13 @@ export function InvoiceCard({
         </div>
       </div>
 
-      {/* Item validation alert */}
       {errors.items && (
         <div className="no-print mb-3 px-3.5 py-2.5 rounded-xl bg-red-950/60 border border-red-700/60 text-red-200 text-xs sm:text-sm font-semibold">
           {errors.items}
         </div>
       )}
 
-      {/* Desktop & Print Billing Table (hidden on narrow mobile screens, always shown on sm+ and print) */}
+      {/* Desktop & Print Table */}
       <div className="hidden sm:block print-only-block mb-6">
         <table className="w-full border-collapse border border-slate-700 rounded-xl overflow-hidden">
           <thead>
@@ -402,7 +403,7 @@ export function InvoiceCard({
         </table>
       </div>
 
-      {/* Mobile Stacked Billing Cards (shown only on < sm screens, hidden on print) */}
+      {/* Mobile Stacked Billing Cards */}
       <div className="sm:hidden no-print space-y-3 mb-6">
         {items.map((item, idx) => {
           const rowQty = Number(item.qty) > 0 ? Number(item.qty) : 0;
@@ -503,7 +504,6 @@ export function InvoiceCard({
 
       {/* Add Row Button & Totals Section */}
       <div className="flex flex-col sm:flex-row justify-between items-start gap-6 border-t border-slate-800 pt-5 print-avoid-break">
-        {/* Left Actions (Hidden on Print) */}
         <div className="no-print flex flex-wrap gap-3 w-full sm:w-auto">
           <button
             type="button"
@@ -516,16 +516,15 @@ export function InvoiceCard({
 
           <button
             type="button"
-            onClick={onSmartVoiceAdd}
+            onClick={onSmartVoiceCommand}
             disabled={!isVoiceSupported}
             className="flex items-center gap-2 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-bold px-4 py-2.5 rounded-xl transition cursor-pointer text-sm disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Mic className="w-4 h-4 text-amber-400" />
-            <span>Voice Add Row</span>
+            <span>Voice Command</span>
           </button>
         </div>
 
-        {/* Right Totals Summary */}
         <div className="w-full sm:w-80 ml-auto space-y-2.5 text-sm">
           <div className="flex justify-between items-center text-slate-300 print-subtext px-2">
             <span className="font-semibold">Subtotal:</span>

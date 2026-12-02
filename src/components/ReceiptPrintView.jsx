@@ -1,3 +1,5 @@
+'use client';
+
 import React from 'react';
 import { formatINR, roundCurrency } from '../utils/formatters.js';
 
@@ -8,7 +10,6 @@ export function ReceiptPrintView({ settings, invoiceNo, billDate, customer, item
 
   return (
     <div className="receipt-print-sheet hidden bg-white text-black">
-      {/* Receipt Header */}
       <div className="text-center border-b border-dashed border-black pb-2 mb-2">
         <div className="font-black text-base uppercase tracking-wide">{settings.shopName}</div>
         <div className="text-[10px] font-bold uppercase">{settings.shopSubtitle}</div>
@@ -16,7 +17,6 @@ export function ReceiptPrintView({ settings, invoiceNo, billDate, customer, item
         <div className="text-[10px] font-semibold">Mob: {settings.shopPhone}</div>
       </div>
 
-      {/* Invoice Metadata */}
       <div className="border-b border-dashed border-black pb-2 mb-2 text-[10px] space-y-0.5">
         <div className="flex justify-between">
           <span>
@@ -46,7 +46,6 @@ export function ReceiptPrintView({ settings, invoiceNo, billDate, customer, item
         )}
       </div>
 
-      {/* Items Table */}
       <table className="w-full text-[10px] border-collapse mb-2">
         <thead>
           <tr className="border-b border-black">
@@ -73,7 +72,6 @@ export function ReceiptPrintView({ settings, invoiceNo, billDate, customer, item
         </tbody>
       </table>
 
-      {/* Totals */}
       <div className="border-t border-dashed border-black pt-1.5 text-[11px] space-y-1">
         <div className="flex justify-between">
           <span>Subtotal:</span>
@@ -91,7 +89,6 @@ export function ReceiptPrintView({ settings, invoiceNo, billDate, customer, item
         </div>
       </div>
 
-      {/* Signatures & Footer */}
       <div className="mt-5 pt-2 flex justify-between text-[9px] font-semibold">
         <div className="text-center">
           <div className="w-20 border-b border-black mb-0.5" />
@@ -102,9 +99,7 @@ export function ReceiptPrintView({ settings, invoiceNo, billDate, customer, item
           <span>For {settings.shopName}</span>
         </div>
       </div>
-      <div className="text-center text-[9px] mt-3 font-medium">
-        Thank You! Ride Safely.
-      </div>
+      <div className="text-center text-[9px] mt-3 font-medium">Thank You! Ride Safely.</div>
     </div>
   );
 }

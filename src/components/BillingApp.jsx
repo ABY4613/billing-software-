@@ -1,0 +1,656 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
+import { BottomActionBar } from './BottomActionBar.jsx';
+import { ConfirmModal } from './ConfirmModal.jsx';
+import { InvoiceCard } from './InvoiceCard.jsx';
+import { QuickAddServices } from './QuickAddServices.jsx';
+import { ReceiptPrintView } from './ReceiptPrintView.jsx';
+import { VoiceControlBar } from './VoiceControlBar.jsx';
+import { DEFAULT_SERVICES, DEFAULT_WORKSHOP_SETTINGS } from '../constants/defaults.js';
+import { useSpeechInput } from '../hooks/useSpeechInput.js';
+import {
+  calculateInvoiceTotals,
+  formatINR,
+  formatInvoiceNumber,
+  getTodayDateString,
+} from '../utils/formatters.js';
+import { validateBillForSave } from '../utils/validators.js';
+import { findMatchingBillRows } from '../utils/voiceParser.js';
+
+let localRowCounter = 1;
+function createBlankRow(desc = '', qty = 1, rate = '', serviceId = null) {
+  localRowCounter += 1;
+  return {
+    id: `row-${Date.now()}-${localRowCounter}`,
+    serviceId,
+    desc,
+    qty,
+    rate,
+  };
+}
+
+function createInitialRows() {
+  return [createBlankRow(), createBlankRow(), createBlankRow()];
+}
+
+export function BillingApp() {
+  const [settings, setSettings] = useState(DEFAULT_WORKSHOP_SETTINGS);
+  const [services, setServices] = useState(
+    DEFAULT_SERVICES.map((s, idx) => ({ id: idx + 1, name: s.name, rate: s.rate }))
+  );
+  const [dbConfigured, setDbConfigured] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const [savedInvoiceId, setSavedInvoiceId] = useState(null);
+
+  const [language, setLanguage] = useState('en-IN');
+  const [continuousVoice, setContinuousVoice] = useState(false);
+  const [printFormat, setPrintFormat] = useState('a4');
+
+  const [invoiceNo, setInvoiceNo] = useState(() =>
+    formatInvoiceNumber(
+      DEFAULT_WORKSHOP_SETTINGS.invoicePrefix,
+      DEFAULT_WORKSHOP_SETTINGS.nextInvoiceNumber
+    )
+  );
+  const [billDate, setBillDate] = useState(() => getTodayDateString());
+  const [paymentMethod, setPaymentMethod] = useState('cash');
+  const [customer, setCustomer] = useState({
+    custName: '',
+    vehNo: '',
+    vehModel: '',
+    custPhone: '',
+  });
+  const [items, setItems] = useState(() => createInitialRows());
+  const [discount, setDiscount] = useState('0');
+  const [errors, setErrors] = useState({});
+
+  const [confirmState, setConfirmState] = useState({
+    open: false,
+    variant: 'new-bill',
+    title: '',
+    message: '',
+    actions: [],
+  });
+
+  const {
+    isSupported: isVoiceSupported,
+    activeTarget,
+    status,
+    notifyStatus,
+    startFieldDictation,
+    startSmartVoiceCommand,
+    stopListening,
+  } = useSpeechInput({ language, continuous: continuousVoice });
+
+  const totals = useMemo(() => calculateInvoiceTotals(items, discount), [items, discount]);
+
+  const totalsRef = useRef(totals);
+  const itemsRef = useRef(items);
+  useEffect(() => {
+    totalsRef.current = totals;
+  }, [totals]);
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
+
+  const loadBootstrap = useCallback(async (updateInvoiceNumber = true) => {
+    try {
+      const res = await fetch('/api/bootstrap', { cache: 'no-store' });
+      const data = await res.json();
+      if (data.settings) setSettings(data.settings);
+      if (Array.isArray(data.services) && data.services.length > 0) {
+        setServices(data.services);
+      }
+      if (updateInvoiceNumber && data.nextInvoiceNo) {
+        setInvoiceNo(data.nextInvoiceNo);
+      }
+      if (data.settings?.defaultDiscount > 0) {
+        setDiscount(String(data.settings.defaultDiscount));
+      }
+      setDbConfigured(data.dbConfigured !== false);
+    } catch {
+      setDbConfigured(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadBootstrap(true);
+  }, [loadBootstrap]);
+
+  // Dynamic print CSS classes & @page sizing
+  useEffect(() => {
+    document.body.classList.remove('print-a4', 'print-receipt');
+    document.body.classList.add(printFormat === 'receipt' ? 'print-receipt' : 'print-a4');
+
+    let styleEl = document.getElementById('ht-dynamic-page-style');
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = 'ht-dynamic-page-style';
+      document.head.appendChild(styleEl);
+    }
+    styleEl.textContent =
+      printFormat === 'receipt'
+        ? '@media print { @page { size: 80mm auto; margin: 3mm; } }'
+        : '@media print { @page { size: A4 portrait; margin: 10mm; } }';
+  }, [printFormat]);
+
+  const triggerPrint = useCallback(() => {
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        window.print();
+      }, 60);
+    });
+  }, []);
+
+  const insertOrAppendItem = useCallback((itemName, qty = 1, rate = '', serviceId = null) => {
+    setErrors((prev) => ({ ...prev, items: undefined }));
+    setSavedInvoiceId(null);
+    setItems((prev) => {
+      const emptyIdx = prev.findIndex(
+        (row) => String(row.desc || '').trim() === '' && (!row.rate || Number(row.rate) === 0)
+      );
+      if (emptyIdx !== -1) {
+        const updated = [...prev];
+        updated[emptyIdx] = {
+          ...updated[emptyIdx],
+          serviceId,
+          desc: itemName,
+          qty,
+          rate: rate === '' ? '' : String(rate),
+        };
+        return updated;
+      }
+      return [...prev, createBlankRow(itemName, qty, rate === '' ? '' : String(rate), serviceId)];
+    });
+  }, []);
+
+  const handleSelectQuickService = useCallback(
+    (service) => {
+      insertOrAppendItem(service.name, 1, service.rate, service.id);
+      notifyStatus(`Added "${service.name}" (₹${service.rate})`, 'success');
+    },
+    [insertOrAppendItem, notifyStatus]
+  );
+
+  const handleCustomerChange = useCallback((field, value) => {
+    setCustomer((prev) => ({ ...prev, [field]: value }));
+    setErrors((prev) => (prev[field] ? { ...prev, [field]: undefined } : prev));
+  }, []);
+
+  const handleItemChange = useCallback((rowId, field, rawValue) => {
+    setErrors((prev) => (prev.items ? { ...prev, items: undefined } : prev));
+    setSavedInvoiceId(null);
+    setItems((prev) =>
+      prev.map((row) => {
+        if (row.id !== rowId) return row;
+        if (field === 'rate') {
+          if (rawValue === '') return { ...row, rate: '' };
+          const num = Number(rawValue);
+          if (Number.isNaN(num)) return row;
+          return { ...row, rate: num < 0 ? '0' : rawValue };
+        }
+        if (field === 'qty') {
+          if (rawValue === '') return { ...row, qty: '' };
+          const num = Number(rawValue);
+          if (Number.isNaN(num)) return row;
+          return { ...row, qty: num < 0 ? '1' : rawValue };
+        }
+        return { ...row, [field]: rawValue };
+      })
+    );
+  }, []);
+
+  const handleDeleteRow = useCallback((rowId) => {
+    setSavedInvoiceId(null);
+    setItems((prev) => {
+      const filtered = prev.filter((r) => r.id !== rowId);
+      return filtered.length > 0 ? filtered : [createBlankRow()];
+    });
+  }, []);
+
+  const handleDiscountChange = useCallback((rawValue) => {
+    setSavedInvoiceId(null);
+    if (rawValue === '') {
+      setDiscount('');
+      return;
+    }
+    const num = Number(rawValue);
+    if (Number.isNaN(num)) return;
+    setDiscount(num < 0 ? '0' : rawValue);
+  }, []);
+
+  const resetToNewBill = useCallback(async () => {
+    stopListening(true);
+    setCustomer({ custName: '', vehNo: '', vehModel: '', custPhone: '' });
+    setItems(createInitialRows());
+    setDiscount(settings.defaultDiscount > 0 ? String(settings.defaultDiscount) : '0');
+    setBillDate(getTodayDateString());
+    setPaymentMethod('cash');
+    setErrors({});
+    setSavedInvoiceId(null);
+    setConfirmState((s) => ({ ...s, open: false }));
+    await loadBootstrap(true);
+    notifyStatus('New Honda Tech bill ready! Speak or tap to add items.', 'ready');
+  }, [stopListening, settings.defaultDiscount, loadBootstrap, notifyStatus]);
+
+  const handleOpenNewBillConfirm = useCallback(() => {
+    setConfirmState({
+      open: true,
+      variant: 'new-bill',
+      title: 'Start a New Bill?',
+      message:
+        'This will clear the current customer, vehicle details, and line items to prepare the next Honda Tech invoice.',
+      actions: [
+        {
+          label: 'Yes, New Bill',
+          style: 'primary',
+          onClick: resetToNewBill,
+        },
+      ],
+    });
+  }, [resetToNewBill]);
+
+  const saveBillToBackend = useCallback(
+    async ({ shouldPrint = false, overrideInvoiceNo = null } = {}) => {
+      const targetInvoiceNo = overrideInvoiceNo || invoiceNo;
+      const validation = validateBillForSave({
+        invoiceNo: targetInvoiceNo,
+        billDate,
+        custName: customer.custName,
+        custPhone: customer.custPhone,
+        vehNo: customer.vehNo,
+        items,
+      });
+
+      if (!validation.isValid) {
+        setErrors(validation.errors);
+        const firstErr = Object.values(validation.errors)[0];
+        notifyStatus(firstErr || 'Please check highlighted fields.', 'error');
+        return;
+      }
+
+      setErrors({});
+
+      // Already saved unchanged bill: reprint cleanly without creating duplicate DB row
+      if (savedInvoiceId && !overrideInvoiceNo) {
+        if (shouldPrint) triggerPrint();
+        else notifyStatus(`Bill ${targetInvoiceNo} is already saved in database.`, 'success');
+        return;
+      }
+
+      setIsSaving(true);
+      try {
+        const res = await fetch('/api/bills', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            invoiceNo: targetInvoiceNo,
+            billDate,
+            custName: customer.custName,
+            custPhone: customer.custPhone,
+            vehNo: customer.vehNo,
+            vehModel: customer.vehModel,
+            paymentMethod,
+            paymentStatus: 'paid',
+            discount: Number(discount || 0),
+            items: validation.activeItems.map((i) => ({
+              serviceId: i.serviceId || null,
+              desc: i.desc,
+              qty: Number(i.qty) || 1,
+              rate: Number(i.rate) || 0,
+            })),
+          }),
+        });
+
+        const data = await res.json();
+
+        if (res.status === 409 && data.code === 'DUPLICATE_INVOICE_NO' && data.suggestedInvoiceNo) {
+          setConfirmState({
+            open: true,
+            variant: 'warning',
+            title: `Bill ${targetInvoiceNo} Already Exists`,
+            message: `Invoice ${targetInvoiceNo} is already saved in the database. Save using the next available number (${data.suggestedInvoiceNo})?`,
+            actions: [
+              {
+                label: `Save as ${data.suggestedInvoiceNo}`,
+                style: 'primary',
+                onClick: () => {
+                  setConfirmState((s) => ({ ...s, open: false }));
+                  setInvoiceNo(data.suggestedInvoiceNo);
+                  saveBillToBackend({ shouldPrint, overrideInvoiceNo: data.suggestedInvoiceNo });
+                },
+              },
+              ...(shouldPrint
+                ? [
+                    {
+                      label: 'Print Without Saving',
+                      style: 'emerald',
+                      onClick: () => {
+                        setConfirmState((s) => ({ ...s, open: false }));
+                        triggerPrint();
+                      },
+                    },
+                  ]
+                : []),
+            ],
+          });
+          return;
+        }
+
+        if (!res.ok) {
+          notifyStatus(data.error || 'Could not save bill to database.', 'error');
+          return;
+        }
+
+        setSavedInvoiceId(data.invoice.id);
+        notifyStatus(
+          `Saved Bill ${data.invoice.invoice_no} to PostgreSQL — ₹${formatINR(data.invoice.grand_total)}`,
+          'success'
+        );
+        if (shouldPrint) {
+          triggerPrint();
+        }
+      } catch {
+        notifyStatus('Network error while saving bill to database.', 'error');
+      } finally {
+        setIsSaving(false);
+      }
+    },
+    [
+      invoiceNo,
+      billDate,
+      customer,
+      items,
+      paymentMethod,
+      discount,
+      savedInvoiceId,
+      notifyStatus,
+      triggerPrint,
+    ]
+  );
+
+  // Full Voice Command Executor (ADD, EDIT, REMOVE, DISCOUNT, SHOW TOTAL, SAVE, NEW BILL)
+  const handleVoiceCommandExecution = useCallback(
+    (command) => {
+      const currentItems = itemsRef.current;
+
+      switch (command.type) {
+        case 'ADD_ITEM': {
+          insertOrAppendItem(command.item, command.qty || 1, command.price);
+          return {
+            tone: 'success',
+            message: `Voice Added: "${command.item}" × ${command.qty || 1} — ₹${command.price || 0}`,
+          };
+        }
+
+        case 'UPDATE_PRICE': {
+          const matches = findMatchingBillRows(currentItems, command.targetItem);
+          if (matches.length === 0) {
+            return {
+              tone: 'warning',
+              message: `No item matching "${command.targetItem}" found in bill.`,
+            };
+          }
+          if (matches.length > 1) {
+            setConfirmState({
+              open: true,
+              variant: 'warning',
+              title: 'Multiple Matching Items Found',
+              message: `"${command.targetItem}" matched ${matches.length} items. Update all matching items to ₹${command.price}?`,
+              actions: [
+                {
+                  label: `Update All (${matches.length})`,
+                  style: 'primary',
+                  onClick: () => {
+                    const matchIds = new Set(matches.map((m) => m.row.id));
+                    setItems((prev) =>
+                      prev.map((r) => (matchIds.has(r.id) ? { ...r, rate: String(command.price) } : r))
+                    );
+                    setSavedInvoiceId(null);
+                    setConfirmState((s) => ({ ...s, open: false }));
+                    notifyStatus(`Updated ${matches.length} items to ₹${command.price}`, 'success');
+                  },
+                },
+              ],
+            });
+            return {
+              tone: 'warning',
+              message: `Multiple items matched "${command.targetItem}". Please confirm update.`,
+              allowContinuous: false,
+            };
+          }
+          const targetRow = matches[0].row;
+          handleItemChange(targetRow.id, 'rate', String(command.price));
+          return {
+            tone: 'success',
+            message: `Updated "${targetRow.desc}" price to ₹${command.price}`,
+          };
+        }
+
+        case 'UPDATE_QTY': {
+          let targetRow = null;
+          if (command.targetItem) {
+            const matches = findMatchingBillRows(currentItems, command.targetItem);
+            if (matches.length === 0) {
+              return {
+                tone: 'warning',
+                message: `No item matching "${command.targetItem}" found.`,
+              };
+            }
+            targetRow = matches[0].row;
+          } else {
+            // Update last non-empty row
+            const nonEmpty = currentItems.filter((r) => String(r.desc || '').trim() !== '');
+            targetRow = nonEmpty[nonEmpty.length - 1] || currentItems[0];
+          }
+          if (!targetRow) {
+            return { tone: 'warning', message: 'No active row to update quantity.' };
+          }
+          handleItemChange(targetRow.id, 'qty', String(command.qty));
+          return {
+            tone: 'success',
+            message: `Updated "${targetRow.desc || 'Item'}" quantity to ${command.qty}`,
+          };
+        }
+
+        case 'REMOVE_ITEM': {
+          const matches = findMatchingBillRows(currentItems, command.targetItem);
+          if (matches.length === 0) {
+            return {
+              tone: 'warning',
+              message: `No item matching "${command.targetItem}" found to remove.`,
+            };
+          }
+          if (matches.length > 1) {
+            setConfirmState({
+              open: true,
+              variant: 'warning',
+              title: 'Confirm Item Removal',
+              message: `"${command.targetItem}" matched ${matches.length} items (${matches.map((m) => m.row.desc).join(', ')}). Remove all of them?`,
+              actions: [
+                {
+                  label: `Remove All (${matches.length})`,
+                  style: 'danger',
+                  onClick: () => {
+                    const ids = new Set(matches.map((m) => m.row.id));
+                    setItems((prev) => {
+                      const next = prev.filter((r) => !ids.has(r.id));
+                      return next.length > 0 ? next : [createBlankRow()];
+                    });
+                    setSavedInvoiceId(null);
+                    setConfirmState((s) => ({ ...s, open: false }));
+                    notifyStatus(`Removed ${matches.length} items.`, 'success');
+                  },
+                },
+              ],
+            });
+            return {
+              tone: 'warning',
+              message: `Ambiguous remove command for "${command.targetItem}". Please confirm.`,
+              allowContinuous: false,
+            };
+          }
+          const targetRow = matches[0].row;
+          handleDeleteRow(targetRow.id);
+          return {
+            tone: 'success',
+            message: `Removed "${targetRow.desc}" from bill.`,
+          };
+        }
+
+        case 'SET_DISCOUNT': {
+          handleDiscountChange(String(command.amount));
+          return {
+            tone: 'success',
+            message: `Discount set to ₹${command.amount}`,
+          };
+        }
+
+        case 'CLEAR_DISCOUNT': {
+          handleDiscountChange('0');
+          return {
+            tone: 'success',
+            message: 'Discount cleared (₹0.00).',
+          };
+        }
+
+        case 'SHOW_TOTAL': {
+          const t = totalsRef.current;
+          return {
+            tone: 'success',
+            message: `Subtotal: ₹${formatINR(t.subtotal)} | Discount: ₹${formatINR(t.appliedDiscount)} | GRAND TOTAL: ₹${formatINR(t.grandTotal)}`,
+            allowContinuous: false,
+          };
+        }
+
+        case 'SAVE_BILL': {
+          saveBillToBackend({ shouldPrint: false });
+          return {
+            tone: 'success',
+            message: 'Saving bill to database...',
+            allowContinuous: false,
+          };
+        }
+
+        case 'NEW_BILL':
+        case 'CLEAR_BILL': {
+          handleOpenNewBillConfirm();
+          return {
+            tone: 'warning',
+            message: 'Confirmation required before clearing current invoice.',
+            allowContinuous: false,
+          };
+        }
+
+        default:
+          return {
+            tone: 'warning',
+            message: 'Command not recognized. Try "Add engine oil 450" or "Add discount 50".',
+          };
+      }
+    },
+    [
+      insertOrAppendItem,
+      handleItemChange,
+      handleDeleteRow,
+      handleDiscountChange,
+      saveBillToBackend,
+      handleOpenNewBillConfirm,
+      notifyStatus,
+    ]
+  );
+
+  const handleSmartVoiceCommand = useCallback(() => {
+    startSmartVoiceCommand({ onCommand: handleVoiceCommandExecution });
+  }, [startSmartVoiceCommand, handleVoiceCommandExecution]);
+
+  return (
+    <div className="min-h-screen py-4 sm:py-5 px-3 sm:px-6 lg:px-8">
+      <div className="max-w-6xl mx-auto">
+        {!dbConfigured && (
+          <div className="no-print mb-4 rounded-2xl bg-amber-500/15 border border-amber-500/40 px-4 py-3 text-xs sm:text-sm text-amber-200 flex items-center gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              <strong>Database Not Configured:</strong> Set <code className="font-mono">DATABASE_URL</code>,{' '}
+              <code className="font-mono">AUTH_SECRET</code>, and admin credentials in environment variables to persist bills in PostgreSQL.
+            </span>
+          </div>
+        )}
+
+        <VoiceControlBar
+          language={language}
+          onLanguageChange={setLanguage}
+          continuous={continuousVoice}
+          onContinuousChange={setContinuousVoice}
+          onSmartVoiceCommand={handleSmartVoiceCommand}
+          activeTarget={activeTarget}
+          status={status}
+          isVoiceSupported={isVoiceSupported}
+        />
+
+        <QuickAddServices services={services} onSelectService={handleSelectQuickService} />
+
+        <InvoiceCard
+          settings={settings}
+          invoiceNo={invoiceNo}
+          onInvoiceNoChange={(val) => {
+            setInvoiceNo(val);
+            setSavedInvoiceId(null);
+            if (errors.invoiceNo) setErrors((e) => ({ ...e, invoiceNo: undefined }));
+          }}
+          billDate={billDate}
+          onBillDateChange={(val) => {
+            setBillDate(val);
+            setSavedInvoiceId(null);
+            if (errors.billDate) setErrors((e) => ({ ...e, billDate: undefined }));
+          }}
+          paymentMethod={paymentMethod}
+          onPaymentMethodChange={setPaymentMethod}
+          customer={customer}
+          onCustomerChange={handleCustomerChange}
+          errors={errors}
+          items={items}
+          onItemChange={handleItemChange}
+          onAddBlankRow={() => setItems((prev) => [...prev, createBlankRow()])}
+          onDeleteRow={handleDeleteRow}
+          discount={discount}
+          onDiscountChange={handleDiscountChange}
+          totals={totals}
+          activeTarget={activeTarget}
+          isVoiceSupported={isVoiceSupported}
+          onDictateField={startFieldDictation}
+          onSmartVoiceCommand={handleSmartVoiceCommand}
+        />
+
+        <ReceiptPrintView
+          settings={settings}
+          invoiceNo={invoiceNo}
+          billDate={billDate}
+          customer={customer}
+          items={items}
+          totals={totals}
+        />
+
+        <BottomActionBar
+          printFormat={printFormat}
+          onPrintFormatChange={setPrintFormat}
+          onNewBill={handleOpenNewBillConfirm}
+          onSaveBill={() => saveBillToBackend({ shouldPrint: false })}
+          onPrintInvoice={() => saveBillToBackend({ shouldPrint: true })}
+          isSaving={isSaving}
+        />
+      </div>
+
+      <ConfirmModal
+        isOpen={confirmState.open}
+        variant={confirmState.variant}
+        title={confirmState.title}
+        message={confirmState.message}
+        actions={confirmState.actions}
+        onClose={() => setConfirmState((s) => ({ ...s, open: false }))}
+      />
+    </div>
+  );
+}

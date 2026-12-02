@@ -1,5 +1,7 @@
+'use client';
+
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { formatDictatedFieldValue, parseSpokenItemAndPrice } from '../utils/voiceParser.js';
+import { formatDictatedFieldValue, parseVoiceCommand } from '../utils/voiceParser.js';
 
 function getSpeechRecognitionCtor() {
   if (typeof window === 'undefined') return null;
@@ -10,13 +12,13 @@ function describeSpeechError(errorCode) {
   switch (errorCode) {
     case 'not-allowed':
     case 'service-not-allowed':
-      return 'Microphone permission denied. Please allow mic access in your browser or type manually.';
+      return 'Microphone permission denied. Allow mic access in browser settings or type manually.';
     case 'audio-capture':
-      return 'No microphone detected on this device. You can continue typing manually.';
+      return 'No microphone detected on this device. Manual typing works normally.';
     case 'no-speech':
-      return 'No speech detected. Tap the microphone button and speak clearly.';
+      return 'No speech detected. Tap the microphone and speak clearly.';
     case 'network':
-      return 'Speech recognition needs an internet connection. Check your connection or type manually.';
+      return 'Speech recognition requires an internet connection. Check network or type manually.';
     case 'aborted':
       return 'Voice listening stopped.';
     default:
@@ -25,15 +27,13 @@ function describeSpeechError(errorCode) {
 }
 
 export function useSpeechInput({ language, continuous }) {
-  const isSupported = Boolean(getSpeechRecognitionCtor());
+  const [isSupported, setIsSupported] = useState(false);
   const [activeTarget, setActiveTarget] = useState(null);
-  const [status, setStatus] = useState(() => ({
-    tone: isSupported ? 'ready' : 'warning',
-    message: isSupported
-      ? 'Ready! Click any microphone button or the big orange-red button and speak.'
-      : 'Voice input is unavailable in this browser (use Chrome/Edge). Manual typing works normally.',
+  const [status, setStatus] = useState({
+    tone: 'ready',
+    message: 'Ready! Click any microphone button or speak a command like "Add engine oil 450".',
     preview: '',
-  }));
+  });
 
   const recognitionRef = useRef(null);
   const activeTargetRef = useRef(null);
@@ -41,6 +41,19 @@ export function useSpeechInput({ language, continuous }) {
   const restartTimerRef = useRef(null);
   const languageRef = useRef(language);
   const continuousRef = useRef(continuous);
+
+  useEffect(() => {
+    const supported = Boolean(getSpeechRecognitionCtor());
+    setIsSupported(supported);
+    if (!supported) {
+      setStatus({
+        tone: 'warning',
+        message:
+          'Voice recognition is unavailable in this browser (use Chrome or Edge). Manual typing works normally.',
+        preview: '',
+      });
+    }
+  }, []);
 
   useEffect(() => {
     languageRef.current = language;
@@ -65,7 +78,7 @@ export function useSpeechInput({ language, continuous }) {
         try {
           recognitionRef.current.stop();
         } catch {
-          // Ignore stop errors if already ended
+          // ignore
         }
         recognitionRef.current = null;
       }
@@ -133,7 +146,7 @@ export function useSpeechInput({ language, continuous }) {
           onValue(formatted, transcript);
           setStatus({
             tone: 'success',
-            message: 'Voice typed successfully!',
+            message: 'Voice input confirmed!',
             preview: transcript,
           });
         } else {
@@ -178,8 +191,8 @@ export function useSpeechInput({ language, continuous }) {
     [stopListening]
   );
 
-  const startSmartVoiceAdd = useCallback(
-    ({ onParsedItem }) => {
+  const startSmartVoiceCommand = useCallback(
+    ({ onCommand }) => {
       const SpeechRecognition = getSpeechRecognitionCtor();
       if (!SpeechRecognition) {
         setStatus({
@@ -209,7 +222,8 @@ export function useSpeechInput({ language, continuous }) {
         setActiveTarget('smart');
         setStatus({
           tone: 'listening',
-          message: 'Listening... Speak Item & Price together (e.g., "Engine Oil 450" or "Brake Shoe 220")',
+          message:
+            'Listening... Say "Add engine oil 450", "Change engine oil price to 500", "Remove clutch roller", or "Add discount 50"',
           preview: '',
         });
 
@@ -217,16 +231,24 @@ export function useSpeechInput({ language, continuous }) {
 
         recognition.onresult = (event) => {
           const rawTranscript = event.results?.[0]?.[0]?.transcript?.trim() || '';
-          const parsed = parseSpokenItemAndPrice(rawTranscript);
-          onParsedItem(parsed);
+          const command = parseVoiceCommand(rawTranscript);
+          const feedback = onCommand(command, rawTranscript);
+
           setStatus({
-            tone: 'success',
-            message: `Voice Added: "${parsed.item}" — ₹${parsed.price || 0}${
-              continuousRef.current ? ' (Listening for next item...)' : ''
+            tone: feedback?.tone || 'success',
+            message: `${feedback?.message || 'Command processed'}${
+              continuousRef.current && feedback?.allowContinuous !== false
+                ? ' (Listening for next command...)'
+                : ''
             }`,
             preview: rawTranscript,
           });
-          if (continuousRef.current && !manualStopRef.current) {
+
+          if (
+            continuousRef.current &&
+            !manualStopRef.current &&
+            feedback?.allowContinuous !== false
+          ) {
             shouldRestartContinuous = true;
           }
         };
@@ -251,7 +273,7 @@ export function useSpeechInput({ language, continuous }) {
             clearRestartTimer();
             restartTimerRef.current = setTimeout(() => {
               launchSession();
-            }, 550);
+            }, 600);
           }
         };
 
@@ -280,7 +302,7 @@ export function useSpeechInput({ language, continuous }) {
     status,
     notifyStatus,
     startFieldDictation,
-    startSmartVoiceAdd,
+    startSmartVoiceCommand,
     stopListening,
   };
 }

@@ -1,3 +1,5 @@
+'use client';
+
 import React from 'react';
 import { AlertTriangle, FilePlus2 } from 'lucide-react';
 
@@ -36,7 +38,9 @@ export function ConfirmModal({
                   ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold'
                   : action.style === 'emerald'
                     ? 'bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold'
-                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                    : action.style === 'danger'
+                      ? 'bg-red-600 hover:bg-red-500 text-white font-extrabold'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
               }`}
             >
               {action.label}
