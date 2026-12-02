@@ -2,26 +2,30 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { Download, Eye, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import {
+  deleteCustomer,
+  getCustomerDetails,
+  listCustomers,
+  saveCustomer,
+  triggerCsvDownload,
+} from '../../lib/dataService.js';
 import { formatINR } from '../../utils/formatters.js';
 
-export function AdminCustomersTab({ onNotify }) {
+export function AdminCustomersTab({ userEmail, onNotify }) {
   const [customers, setCustomers] = useState([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
-  const [formState, setFormState] = useState(null); // null or { id?, name, mobile, regNo, model, notes }
+  const [formState, setFormState] = useState(null);
   const [historyData, setHistoryData] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
 
   const fetchCustomers = useCallback(async () => {
     setLoading(true);
     try {
-      const params = search ? `?q=${encodeURIComponent(search)}` : '';
-      const res = await fetch(`/api/admin/customers${params}`, { cache: 'no-store' });
-      const data = await res.json();
-      if (res.ok) setCustomers(data.customers || []);
-      else onNotify(data.error || 'Failed to load customers.', 'error');
-    } catch {
-      onNotify('Network error loading customers.', 'error');
+      const list = await listCustomers(search);
+      setCustomers(list);
+    } catch (err) {
+      onNotify(err?.message || 'Failed to load customers.', 'error');
     } finally {
       setLoading(false);
     }
@@ -34,40 +38,51 @@ export function AdminCustomersTab({ onNotify }) {
   const handleSaveCustomer = async (e) => {
     e.preventDefault();
     if (!formState) return;
-    const isEdit = Boolean(formState.id);
-    const url = isEdit ? `/api/admin/customers/${formState.id}` : '/api/admin/customers';
-    const res = await fetch(url, {
-      method: isEdit ? 'PUT' : 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(formState),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      onNotify(data.error || 'Could not save customer.', 'error');
-      return;
+    try {
+      await saveCustomer(formState, userEmail);
+      const isEdit = Boolean(formState.id);
+      setFormState(null);
+      onNotify(isEdit ? 'Customer updated.' : 'Customer added.', 'success');
+      fetchCustomers();
+    } catch (err) {
+      onNotify(err?.message || 'Could not save customer.', 'error');
     }
-    setFormState(null);
-    onNotify(isEdit ? 'Customer updated.' : 'Customer added.', 'success');
-    fetchCustomers();
   };
 
   const handleDeleteCustomer = async (id) => {
-    const res = await fetch(`/api/admin/customers/${id}`, { method: 'DELETE' });
-    const data = await res.json();
-    if (!res.ok) {
-      onNotify(data.error || 'Delete failed.', 'error');
-      return;
+    try {
+      await deleteCustomer(id, userEmail);
+      setConfirmDeleteId(null);
+      onNotify('Customer removed safely (historical invoices preserved).', 'success');
+      fetchCustomers();
+    } catch (err) {
+      onNotify(err?.message || 'Delete failed.', 'error');
     }
-    setConfirmDeleteId(null);
-    onNotify('Customer removed safely (historical invoices preserved).', 'success');
-    fetchCustomers();
   };
 
   const openCustomerHistory = async (id) => {
-    const res = await fetch(`/api/admin/customers/${id}`, { cache: 'no-store' });
-    const data = await res.json();
-    if (res.ok) setHistoryData(data);
-    else onNotify(data.error || 'Failed to load history.', 'error');
+    try {
+      const data = await getCustomerDetails(id);
+      setHistoryData(data);
+    } catch (err) {
+      onNotify(err?.message || 'Failed to load history.', 'error');
+    }
+  };
+
+  const handleExportCsv = () => {
+    triggerCsvDownload(
+      `honda-tech-customers-${new Date().toISOString().slice(0, 10)}.csv`,
+      ['ID', 'Name', 'Mobile', 'Vehicles', 'Total Bills', 'Total Billed', 'Notes'],
+      customers.map((r) => [
+        r.id,
+        r.name,
+        r.mobile || '',
+        r.vehicle_numbers,
+        r.invoice_count,
+        r.total_billed,
+        r.notes || '',
+      ])
+    );
   };
 
   return (
@@ -84,13 +99,14 @@ export function AdminCustomersTab({ onNotify }) {
           />
         </div>
         <div className="flex items-center gap-2">
-          <a
-            href="/api/admin/customers?format=csv"
-            className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Export CSV</span>
-          </a>
+          </button>
           <button
             type="button"
             onClick={() =>
@@ -199,7 +215,6 @@ export function AdminCustomersTab({ onNotify }) {
         </div>
       </div>
 
-      {/* Add/Edit Customer Modal */}
       {formState && (
         <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center z-50 p-4">
           <form
@@ -292,7 +307,6 @@ export function AdminCustomersTab({ onNotify }) {
         </div>
       )}
 
-      {/* Customer Billing History Modal */}
       {historyData && (
         <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center z-50 p-4">
           <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full p-5 max-h-[85vh] flex flex-col">
@@ -303,7 +317,9 @@ export function AdminCustomersTab({ onNotify }) {
                 </h3>
                 <p className="text-xs text-slate-400">
                   Mobile: {historyData.customer.mobile || '-'} • Vehicles:{' '}
-                  {(historyData.vehicles || []).map((v) => `${v.reg_no} (${v.model || '-'})`).join(', ') || 'None'}
+                  {(historyData.vehicles || [])
+                    .map((v) => `${v.reg_no} (${v.model || '-'})`)
+                    .join(', ') || 'None'}
                 </p>
               </div>
               <button
@@ -316,7 +332,9 @@ export function AdminCustomersTab({ onNotify }) {
             </div>
             <div className="overflow-y-auto flex-1 space-y-2">
               {(historyData.invoices || []).length === 0 ? (
-                <p className="text-sm text-slate-400 py-6 text-center">No invoices for this customer yet.</p>
+                <p className="text-sm text-slate-400 py-6 text-center">
+                  No invoices for this customer yet.
+                </p>
               ) : (
                 historyData.invoices.map((inv) => (
                   <div

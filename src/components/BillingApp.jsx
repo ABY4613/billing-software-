@@ -8,6 +8,7 @@ import { InvoiceCard } from './InvoiceCard.jsx';
 import { QuickAddServices } from './QuickAddServices.jsx';
 import { ReceiptPrintView } from './ReceiptPrintView.jsx';
 import { VoiceControlBar } from './VoiceControlBar.jsx';
+import { bootstrapBillingData, saveCounterBill } from '../lib/dataService.js';
 import { DEFAULT_SERVICES, DEFAULT_WORKSHOP_SETTINGS } from '../constants/defaults.js';
 import { useSpeechInput } from '../hooks/useSpeechInput.js';
 import {
@@ -97,8 +98,7 @@ export function BillingApp() {
 
   const loadBootstrap = useCallback(async (updateInvoiceNumber = true) => {
     try {
-      const res = await fetch('/api/bootstrap', { cache: 'no-store' });
-      const data = await res.json();
+      const data = await bootstrapBillingData();
       if (data.settings) setSettings(data.settings);
       if (Array.isArray(data.services) && data.services.length > 0) {
         setServices(data.services);
@@ -109,7 +109,7 @@ export function BillingApp() {
       if (data.settings?.defaultDiscount > 0) {
         setDiscount(String(data.settings.defaultDiscount));
       }
-      setDbConfigured(data.dbConfigured !== false);
+      setDbConfigured(data.cloudReady !== false);
     } catch {
       setDbConfigured(false);
     }
@@ -282,44 +282,46 @@ export function BillingApp() {
 
       setIsSaving(true);
       try {
-        const res = await fetch('/api/bills', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            invoiceNo: targetInvoiceNo,
-            billDate,
-            custName: customer.custName,
-            custPhone: customer.custPhone,
-            vehNo: customer.vehNo,
-            vehModel: customer.vehModel,
-            paymentMethod,
-            paymentStatus: 'paid',
-            discount: Number(discount || 0),
-            items: validation.activeItems.map((i) => ({
-              serviceId: i.serviceId || null,
-              desc: i.desc,
-              qty: Number(i.qty) || 1,
-              rate: Number(i.rate) || 0,
-            })),
-          }),
+        const savedInvoice = await saveCounterBill({
+          invoiceNo: targetInvoiceNo,
+          billDate,
+          custName: customer.custName,
+          custPhone: customer.custPhone,
+          vehNo: customer.vehNo,
+          vehModel: customer.vehModel,
+          paymentMethod,
+          discount: Number(discount || 0),
+          items: validation.activeItems.map((i) => ({
+            serviceId: i.serviceId || '',
+            desc: i.desc,
+            qty: Number(i.qty) || 1,
+            rate: Number(i.rate) || 0,
+          })),
         });
 
-        const data = await res.json();
-
-        if (res.status === 409 && data.code === 'DUPLICATE_INVOICE_NO' && data.suggestedInvoiceNo) {
+        setSavedInvoiceId(savedInvoice.id);
+        notifyStatus(
+          `Saved Bill ${savedInvoice.invoice_no} — ₹${formatINR(savedInvoice.grand_total)}`,
+          'success'
+        );
+        if (shouldPrint) {
+          triggerPrint();
+        }
+      } catch (err) {
+        if (err?.code === 'DUPLICATE_INVOICE_NO' && err?.suggestedInvoiceNo) {
           setConfirmState({
             open: true,
             variant: 'warning',
             title: `Bill ${targetInvoiceNo} Already Exists`,
-            message: `Invoice ${targetInvoiceNo} is already saved in the database. Save using the next available number (${data.suggestedInvoiceNo})?`,
+            message: `Invoice ${targetInvoiceNo} is already saved in Firestore. Save using the next available number (${err.suggestedInvoiceNo})?`,
             actions: [
               {
-                label: `Save as ${data.suggestedInvoiceNo}`,
+                label: `Save as ${err.suggestedInvoiceNo}`,
                 style: 'primary',
                 onClick: () => {
                   setConfirmState((s) => ({ ...s, open: false }));
-                  setInvoiceNo(data.suggestedInvoiceNo);
-                  saveBillToBackend({ shouldPrint, overrideInvoiceNo: data.suggestedInvoiceNo });
+                  setInvoiceNo(err.suggestedInvoiceNo);
+                  saveBillToBackend({ shouldPrint, overrideInvoiceNo: err.suggestedInvoiceNo });
                 },
               },
               ...(shouldPrint
@@ -338,22 +340,7 @@ export function BillingApp() {
           });
           return;
         }
-
-        if (!res.ok) {
-          notifyStatus(data.error || 'Could not save bill to database.', 'error');
-          return;
-        }
-
-        setSavedInvoiceId(data.invoice.id);
-        notifyStatus(
-          `Saved Bill ${data.invoice.invoice_no} — ₹${formatINR(data.invoice.grand_total)}`,
-          'success'
-        );
-        if (shouldPrint) {
-          triggerPrint();
-        }
-      } catch {
-        notifyStatus('Network error while saving bill to database.', 'error');
+        notifyStatus(err?.message || 'Could not save bill to Firebase Firestore.', 'error');
       } finally {
         setIsSaving(false);
       }
@@ -570,15 +557,21 @@ export function BillingApp() {
     <div className="min-h-screen py-4 sm:py-5 px-3 sm:px-6 lg:px-8">
       <div className="max-w-6xl mx-auto">
         {!dbConfigured && (
-          <div className="no-print mb-4 rounded-2xl bg-amber-500/15 border border-amber-500/40 px-4 py-3 text-xs sm:text-sm text-amber-200 flex items-center gap-2.5">
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>
-              <strong>Firebase Not Configured on Vercel:</strong> Add{' '}
-              <code className="font-mono">FIREBASE_PROJECT_ID</code>,{' '}
-              <code className="font-mono">FIREBASE_CLIENT_EMAIL</code>,{' '}
-              <code className="font-mono">FIREBASE_PRIVATE_KEY</code>, and{' '}
-              <code className="font-mono">AUTH_SECRET</code> in Vercel Environment Variables to persist bills in Cloud Firestore.
-            </span>
+          <div className="no-print mb-4 rounded-2xl bg-amber-500/15 border border-amber-500/40 px-4 py-3 text-xs sm:text-sm text-amber-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                <strong>Enable Cloud Firestore:</strong> Enable Firestore Database &amp; Email/Password Auth in your free Firebase project (<code className="font-mono">hondatech-billing-4613</code>) to save bills online.
+              </span>
+            </div>
+            <a
+              href="https://console.firebase.google.com/project/hondatech-billing-4613/firestore"
+              target="_blank"
+              rel="noreferrer"
+              className="text-xs font-extrabold text-amber-300 underline"
+            >
+              Open Firebase Console →
+            </a>
           </div>
         )}
 

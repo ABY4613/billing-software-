@@ -12,9 +12,17 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import {
+  getInvoiceById,
+  listInvoices,
+  restoreInvoice,
+  softDeleteInvoice,
+  triggerCsvDownload,
+  updateInvoice,
+} from '../../lib/dataService.js';
 import { formatINR, roundCurrency } from '../../utils/formatters.js';
 
-export function AdminBillsTab({ onReprintInvoice, onNotify }) {
+export function AdminBillsTab({ userEmail, onReprintInvoice, onNotify }) {
   const [invoices, setInvoices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState({
@@ -34,16 +42,10 @@ export function AdminBillsTab({ onReprintInvoice, onNotify }) {
   const fetchInvoices = useCallback(async () => {
     setLoading(true);
     try {
-      const params = new URLSearchParams();
-      Object.entries(filters).forEach(([k, v]) => {
-        if (v) params.set(k, v);
-      });
-      const res = await fetch(`/api/admin/invoices?${params.toString()}`, { cache: 'no-store' });
-      const data = await res.json();
-      if (res.ok) setInvoices(data.invoices || []);
-      else onNotify(data.error || 'Failed to load invoices', 'error');
-    } catch {
-      onNotify('Network error loading invoices.', 'error');
+      const list = await listInvoices(filters);
+      setInvoices(list);
+    } catch (err) {
+      onNotify(err?.message || 'Failed to load invoices.', 'error');
     } finally {
       setLoading(false);
     }
@@ -55,14 +57,12 @@ export function AdminBillsTab({ onReprintInvoice, onNotify }) {
 
   const openDetails = async (id, forEdit = false) => {
     try {
-      const res = await fetch(`/api/admin/invoices/${id}`, { cache: 'no-store' });
-      const data = await res.json();
-      if (!res.ok) {
-        onNotify(data.error || 'Failed to load invoice', 'error');
+      const inv = await getInvoiceById(id);
+      if (!inv) {
+        onNotify('Invoice not found.', 'error');
         return;
       }
       if (forEdit) {
-        const inv = data.invoice;
         setEditingInvoice({
           id: inv.id,
           invoiceNo: inv.invoice_no,
@@ -75,19 +75,19 @@ export function AdminBillsTab({ onReprintInvoice, onNotify }) {
           paymentStatus: inv.payment_status || 'paid',
           paymentMethod: inv.payment_method || 'cash',
           notes: inv.notes || '',
-          items: (inv.items || []).map((it) => ({
-            id: it.id,
-            serviceId: it.service_id,
+          items: (inv.items || []).map((it, idx) => ({
+            id: idx,
+            serviceId: it.service_id || '',
             desc: it.particulars,
             qty: String(it.quantity),
             rate: String(it.rate),
           })),
         });
       } else {
-        setDetailInvoice(data.invoice);
+        setDetailInvoice(inv);
       }
-    } catch {
-      onNotify('Error loading invoice details.', 'error');
+    } catch (err) {
+      onNotify(err?.message || 'Error loading invoice details.', 'error');
     }
   };
 
@@ -96,21 +96,12 @@ export function AdminBillsTab({ onReprintInvoice, onNotify }) {
     if (!editingInvoice) return;
     setSavingEdit(true);
     try {
-      const res = await fetch(`/api/admin/invoices/${editingInvoice.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(editingInvoice),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        onNotify(data.error || 'Could not update invoice.', 'error');
-        return;
-      }
+      const updated = await updateInvoice(editingInvoice.id, editingInvoice, userEmail);
       setEditingInvoice(null);
-      onNotify(`Updated invoice ${data.invoice.invoice_no}.`, 'success');
+      onNotify(`Updated invoice ${updated.invoice_no}.`, 'success');
       fetchInvoices();
-    } catch {
-      onNotify('Network error updating invoice.', 'error');
+    } catch (err) {
+      onNotify(err?.message || 'Could not update invoice.', 'error');
     } finally {
       setSavingEdit(false);
     }
@@ -118,67 +109,74 @@ export function AdminBillsTab({ onReprintInvoice, onNotify }) {
 
   const handleSoftDelete = async (id) => {
     try {
-      const res = await fetch(`/api/admin/invoices/${id}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (!res.ok) {
-        onNotify(data.error || 'Delete failed', 'error');
-        return;
-      }
+      await softDeleteInvoice(id, userEmail);
       setConfirmDeleteId(null);
-      onNotify(`Moved ${data.invoice.invoice_no} to deleted archive.`, 'success');
+      onNotify('Moved invoice to deleted archive.', 'success');
       fetchInvoices();
-    } catch {
-      onNotify('Error deleting invoice.', 'error');
+    } catch (err) {
+      onNotify(err?.message || 'Delete failed.', 'error');
     }
   };
 
   const handleRestore = async (id) => {
     try {
-      const res = await fetch(`/api/admin/invoices/${id}/restore`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) {
-        onNotify(data.error || 'Restore failed', 'error');
-        return;
-      }
-      onNotify(`Restored invoice ${data.invoice.invoice_no}.`, 'success');
+      await restoreInvoice(id, userEmail);
+      onNotify('Restored invoice.', 'success');
       fetchInvoices();
-    } catch {
-      onNotify('Error restoring invoice.', 'error');
+    } catch (err) {
+      onNotify(err?.message || 'Restore failed.', 'error');
     }
   };
 
-  const handleReprintClick = async (id, format) => {
-    const res = await fetch(`/api/admin/invoices/${id}`, { cache: 'no-store' });
-    const data = await res.json();
-    if (res.ok && data.invoice) {
-      onReprintInvoice(data.invoice, format);
-    }
-  };
-
-  const exportCsvUrl = () => {
-    const params = new URLSearchParams();
-    Object.entries(filters).forEach(([k, v]) => {
-      if (v) params.set(k, v);
-    });
-    params.set('format', 'csv');
-    return `/api/admin/invoices?${params.toString()}`;
+  const handleExportCsv = () => {
+    triggerCsvDownload(
+      `honda-tech-invoices-${new Date().toISOString().slice(0, 10)}.csv`,
+      [
+        'Invoice No',
+        'Date',
+        'Customer Name',
+        'Mobile',
+        'Vehicle Reg No',
+        'Vehicle Model',
+        'Subtotal',
+        'Discount',
+        'Grand Total',
+        'Payment Status',
+        'Payment Method',
+        'Deleted',
+      ],
+      invoices.map((r) => [
+        r.invoice_no,
+        String(r.invoice_date || '').slice(0, 10),
+        r.customer_name_snapshot,
+        r.customer_mobile_snapshot,
+        r.vehicle_reg_no,
+        r.vehicle_model,
+        r.subtotal,
+        r.discount,
+        r.grand_total,
+        r.payment_status,
+        r.payment_method,
+        r.is_deleted ? 'Yes' : 'No',
+      ])
+    );
   };
 
   return (
     <div className="space-y-4">
-      {/* Filters Bar */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-extrabold uppercase tracking-wider text-amber-400">
             Bill Management &amp; Search
           </h2>
-          <a
-            href={exportCsvUrl()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Export CSV</span>
-          </a>
+          </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
@@ -260,7 +258,6 @@ export function AdminBillsTab({ onReprintInvoice, onNotify }) {
         </div>
       </div>
 
-      {/* Invoices List */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs sm:text-sm">
@@ -334,7 +331,7 @@ export function AdminBillsTab({ onReprintInvoice, onNotify }) {
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleReprintClick(inv.id, 'a4')}
+                          onClick={() => onReprintInvoice(inv, 'a4')}
                           className="p-1.5 rounded-lg bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-amber-400 cursor-pointer"
                           title="Reprint A4 Invoice"
                         >
@@ -389,7 +386,6 @@ export function AdminBillsTab({ onReprintInvoice, onNotify }) {
         </div>
       </div>
 
-      {/* Complete Bill Detail Modal */}
       {detailInvoice && (
         <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center z-50 p-4">
           <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full p-5 sm:p-6 max-h-[90vh] flex flex-col">
@@ -445,7 +441,7 @@ export function AdminBillsTab({ onReprintInvoice, onNotify }) {
                 </thead>
                 <tbody>
                   {(detailInvoice.items || []).map((it, idx) => (
-                    <tr key={it.id || idx}>
+                    <tr key={idx}>
                       <td className="p-2 border border-slate-800 text-center">{idx + 1}</td>
                       <td className="p-2 border border-slate-800 font-semibold text-white">
                         {it.particulars}
@@ -499,7 +495,6 @@ export function AdminBillsTab({ onReprintInvoice, onNotify }) {
         </div>
       )}
 
-      {/* Edit Bill Modal */}
       {editingInvoice && (
         <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center z-50 p-4">
           <form
@@ -623,7 +618,6 @@ export function AdminBillsTab({ onReprintInvoice, onNotify }) {
                 </div>
               </div>
 
-              {/* Editable Line Items */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold uppercase text-amber-400">Line Items</span>
@@ -634,7 +628,7 @@ export function AdminBillsTab({ onReprintInvoice, onNotify }) {
                         ...p,
                         items: [
                           ...p.items,
-                          { id: Date.now(), serviceId: null, desc: '', qty: '1', rate: '0' },
+                          { id: Date.now(), serviceId: '', desc: '', qty: '1', rate: '0' },
                         ],
                       }))
                     }

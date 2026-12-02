@@ -2,9 +2,17 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { Download, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import {
+  createCategory,
+  deleteCategory,
+  deleteService,
+  listServices,
+  saveService,
+  triggerCsvDownload,
+} from '../../lib/dataService.js';
 import { formatINR } from '../../utils/formatters.js';
 
-export function AdminServicesTab({ onNotify }) {
+export function AdminServicesTab({ userEmail, onNotify }) {
   const [services, setServices] = useState([]);
   const [categories, setCategories] = useState([]);
   const [search, setSearch] = useState('');
@@ -17,19 +25,11 @@ export function AdminServicesTab({ onNotify }) {
   const fetchServices = useCallback(async () => {
     setLoading(true);
     try {
-      const params = new URLSearchParams();
-      if (search) params.set('q', search);
-      if (categoryFilter !== 'all') params.set('categoryId', categoryFilter);
-      const res = await fetch(`/api/admin/services?${params.toString()}`, { cache: 'no-store' });
-      const data = await res.json();
-      if (res.ok) {
-        setServices(data.services || []);
-        setCategories(data.categories || []);
-      } else {
-        onNotify(data.error || 'Failed to load services.', 'error');
-      }
-    } catch {
-      onNotify('Network error loading services.', 'error');
+      const data = await listServices(search, categoryFilter);
+      setServices(data.services || []);
+      setCategories(data.categories || []);
+    } catch (err) {
+      onNotify(err?.message || 'Failed to load services.', 'error');
     } finally {
       setLoading(false);
     }
@@ -42,88 +42,91 @@ export function AdminServicesTab({ onNotify }) {
   const handleSaveService = async (e) => {
     e.preventDefault();
     if (!serviceForm) return;
-    const isEdit = Boolean(serviceForm.id);
-    const url = isEdit ? `/api/admin/services/${serviceForm.id}` : '/api/admin/services';
-    const res = await fetch(url, {
-      method: isEdit ? 'PUT' : 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: serviceForm.name,
-        defaultPrice: Number(serviceForm.defaultPrice),
-        categoryId: serviceForm.categoryId ? Number(serviceForm.categoryId) : null,
-        isActive: serviceForm.isActive,
-        sortOrder: Number(serviceForm.sortOrder || 0),
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      onNotify(data.error || 'Failed to save service.', 'error');
-      return;
+    try {
+      await saveService(serviceForm, userEmail);
+      const isEdit = Boolean(serviceForm.id);
+      setServiceForm(null);
+      onNotify(isEdit ? 'Service updated.' : 'Service added.', 'success');
+      fetchServices();
+    } catch (err) {
+      onNotify(err?.message || 'Failed to save service.', 'error');
     }
-    setServiceForm(null);
-    onNotify(isEdit ? 'Service updated.' : 'Service added.', 'success');
-    fetchServices();
   };
 
   const handleToggleActive = async (svc) => {
-    const res = await fetch(`/api/admin/services/${svc.id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: svc.name,
-        defaultPrice: Number(svc.default_price),
-        categoryId: svc.category_id,
-        isActive: !svc.is_active,
-        sortOrder: svc.sort_order,
-      }),
-    });
-    if (res.ok) {
+    try {
+      await saveService(
+        {
+          id: svc.id,
+          name: svc.name,
+          defaultPrice: Number(svc.default_price),
+          categoryId: svc.category_id,
+          isActive: !svc.is_active,
+          sortOrder: svc.sort_order,
+        },
+        userEmail
+      );
       onNotify(
         `${svc.name} ${!svc.is_active ? 'activated' : 'deactivated'} on billing page.`,
         'success'
       );
       fetchServices();
+    } catch (err) {
+      onNotify(err?.message || 'Failed to update status.', 'error');
     }
   };
 
   const handleDeleteService = async (id) => {
-    const res = await fetch(`/api/admin/services/${id}`, { method: 'DELETE' });
-    if (res.ok) {
+    try {
+      await deleteService(id, userEmail);
       setConfirmDeleteId(null);
       onNotify('Service deleted (historical invoice snapshots remain intact).', 'success');
       fetchServices();
+    } catch (err) {
+      onNotify(err?.message || 'Delete failed.', 'error');
     }
   };
 
   const handleAddCategory = async (e) => {
     e.preventDefault();
     if (!newCategoryName.trim()) return;
-    const res = await fetch('/api/admin/categories', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: newCategoryName.trim(), sortOrder: categories.length + 1 }),
-    });
-    const data = await res.json();
-    if (res.ok) {
+    try {
+      await createCategory(newCategoryName.trim(), categories.length + 1, userEmail);
       setNewCategoryName('');
-      onNotify(`Added category "${data.category.name}".`, 'success');
+      onNotify('Category added.', 'success');
       fetchServices();
-    } else {
-      onNotify(data.error || 'Failed to add category.', 'error');
+    } catch (err) {
+      onNotify(err?.message || 'Failed to add category.', 'error');
     }
   };
 
   const handleDeleteCategory = async (catId) => {
-    const res = await fetch(`/api/admin/categories/${catId}`, { method: 'DELETE' });
-    if (res.ok) {
+    try {
+      await deleteCategory(catId, userEmail);
       onNotify('Category deleted.', 'success');
       fetchServices();
+    } catch (err) {
+      onNotify(err?.message || 'Failed to delete category.', 'error');
     }
+  };
+
+  const handleExportCsv = () => {
+    triggerCsvDownload(
+      `honda-tech-services-${new Date().toISOString().slice(0, 10)}.csv`,
+      ['ID', 'Service Name', 'Category', 'Default Price', 'Active', 'Sort Order'],
+      services.map((r) => [
+        r.id,
+        r.name,
+        r.category_name || '',
+        r.default_price,
+        r.is_active ? 'Active' : 'Inactive',
+        r.sort_order,
+      ])
+    );
   };
 
   return (
     <div className="space-y-4">
-      {/* Search & Controls */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
         <div className="flex flex-col sm:flex-row gap-2.5 flex-1">
           <div className="relative flex-1 max-w-sm">
@@ -151,13 +154,14 @@ export function AdminServicesTab({ onNotify }) {
         </div>
 
         <div className="flex items-center gap-2">
-          <a
-            href="/api/admin/services?format=csv"
-            className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Export CSV</span>
-          </a>
+          </button>
           <button
             type="button"
             onClick={() =>
@@ -177,7 +181,6 @@ export function AdminServicesTab({ onNotify }) {
         </div>
       </div>
 
-      {/* Category Management Bar */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-2.5">
         <div className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
           Service Categories
@@ -217,7 +220,6 @@ export function AdminServicesTab({ onNotify }) {
         </div>
       </div>
 
-      {/* Services Table */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs sm:text-sm">
@@ -275,7 +277,7 @@ export function AdminServicesTab({ onNotify }) {
                               id: svc.id,
                               name: svc.name,
                               defaultPrice: String(svc.default_price),
-                              categoryId: svc.category_id ? String(svc.category_id) : '',
+                              categoryId: svc.category_id || '',
                               isActive: svc.is_active,
                               sortOrder: svc.sort_order,
                             })
@@ -313,7 +315,6 @@ export function AdminServicesTab({ onNotify }) {
         </div>
       </div>
 
-      {/* Add/Edit Service Modal */}
       {serviceForm && (
         <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center z-50 p-4">
           <form

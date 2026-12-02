@@ -1,12 +1,103 @@
 rules_version = '2';
 
-// Security Rule: All reads and writes are denied from public/client SDKs.
-// All database operations run exclusively through authenticated server-side
-// Next.js API routes using Firebase Admin SDK.
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /{document=**} {
-      allow read, write: if false;
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // Lock document preventing anyone else from claiming initial admin ownership
+    match /workshop_meta/auth_lock {
+      allow read: if true;
+      allow create: if isSignedIn()
+        && !exists(/databases/$(database)/documents/workshop_meta/auth_lock)
+        && request.resource.data.ownerUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    match /workshop_meta/invoice_counter {
+      allow read: if true;
+      allow create, update: if isAdmin()
+        || (request.resource.data.next_number is int && request.resource.data.next_number >= 1);
+      allow delete: if false;
+    }
+
+    match /admins/{uid} {
+      allow read: if isSignedIn() && request.auth.uid == uid;
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && !exists(/databases/$(database)/documents/workshop_meta/auth_lock);
+      allow update, delete: if isAdmin();
+    }
+
+    match /workshop_settings/{docId} {
+      allow read: if true;
+      allow create: if isAdmin()
+        || (docId == '1' && !exists(/databases/$(database)/documents/workshop_settings/1));
+      allow update, delete: if isAdmin();
+    }
+
+    match /service_categories/{docId} {
+      allow read: if true;
+      allow create: if isAdmin()
+        || !exists(/databases/$(database)/documents/workshop_meta/auth_lock);
+      allow update, delete: if isAdmin();
+    }
+
+    match /services/{docId} {
+      allow read: if true;
+      allow create: if isAdmin()
+        || !exists(/databases/$(database)/documents/workshop_meta/auth_lock);
+      allow update, delete: if isAdmin();
+    }
+
+    match /invoices/{invoiceKey} {
+      allow read, update, delete: if isAdmin();
+      allow create: if request.resource.data.invoice_no is string
+        && request.resource.data.invoice_no.size() > 0
+        && request.resource.data.customer_name_snapshot is string
+        && request.resource.data.customer_name_snapshot.size() > 0
+        && request.resource.data.subtotal is number
+        && request.resource.data.subtotal >= 0
+        && request.resource.data.discount is number
+        && request.resource.data.discount >= 0
+        && request.resource.data.grand_total is number
+        && request.resource.data.grand_total >= 0
+        && request.resource.data.items is list
+        && request.resource.data.items.size() > 0
+        && request.resource.data.is_deleted == false;
+    }
+
+    match /customers/{docId} {
+      allow read, update, delete: if isAdmin();
+      allow create: if request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.is_deleted == false;
+    }
+
+    match /vehicles/{docId} {
+      allow read, update, delete: if isAdmin();
+      allow create: if request.resource.data.reg_no is string
+        && request.resource.data.reg_no.size() > 0
+        && request.resource.data.is_deleted == false;
+    }
+
+    match /audit_logs/{docId} {
+      allow read, update, delete: if isAdmin();
+      allow create: if request.resource.data.action is string
+        && request.resource.data.entity_type is string;
+    }
+
+    match /backup_logs/{docId} {
+      allow read, write: if isAdmin();
+      match /chunks/{chunkId} {
+        allow read, write: if isAdmin();
+      }
     }
   }
 }

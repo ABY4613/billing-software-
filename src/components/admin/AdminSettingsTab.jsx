@@ -2,32 +2,19 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { RotateCcw, Save, Upload } from 'lucide-react';
+import { getAdminSettings, saveAdminSettings } from '../../lib/dataService.js';
 import { HondaTechLogo } from '../HondaTechLogo.jsx';
 
-export function AdminSettingsTab({ onNotify }) {
+export function AdminSettingsTab({ userEmail, onNotify }) {
   const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
 
   const fetchSettings = useCallback(async () => {
-    const res = await fetch('/api/admin/settings', { cache: 'no-store' });
-    const data = await res.json();
-    if (res.ok && data.settings) {
-      const ws = data.settings;
-      setForm({
-        shopName: ws.shop_name,
-        shopSubtitle: ws.shop_subtitle,
-        badgeText: ws.badge_text,
-        address: ws.address,
-        phone: ws.phone,
-        logoData: ws.logo_data || '',
-        invoicePrefix: ws.invoice_prefix,
-        nextInvoiceNumber: ws.next_invoice_number,
-        defaultDiscount: ws.default_discount,
-        taxEnabled: ws.tax_enabled,
-        taxRate: ws.tax_rate,
-      });
-    } else {
-      onNotify(data.error || 'Failed to load settings.', 'error');
+    try {
+      const s = await getAdminSettings();
+      setForm(s);
+    } catch (err) {
+      onNotify(err?.message || 'Failed to load settings.', 'error');
     }
   }, [onNotify]);
 
@@ -38,8 +25,8 @@ export function AdminSettingsTab({ onNotify }) {
   const handleLogoUpload = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 1.5 * 1024 * 1024) {
-      onNotify('Logo image must be smaller than 1.5 MB.', 'error');
+    if (file.size > 500 * 1024) {
+      onNotify('Logo image must be smaller than 500 KB for Firestore storage.', 'error');
       return;
     }
     const reader = new FileReader();
@@ -55,17 +42,10 @@ export function AdminSettingsTab({ onNotify }) {
     e.preventDefault();
     setSaving(true);
     try {
-      const res = await fetch('/api/admin/settings', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(form),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        onNotify(data.error || 'Failed to update settings.', 'error');
-        return;
-      }
-      onNotify('Workshop settings saved!', 'success');
+      await saveAdminSettings(form, userEmail);
+      onNotify('Workshop settings saved to Firebase Firestore!', 'success');
+    } catch (err) {
+      onNotify(err?.message || 'Failed to update settings.', 'error');
     } finally {
       setSaving(false);
     }
@@ -85,7 +65,7 @@ export function AdminSettingsTab({ onNotify }) {
         <div className="space-y-2 text-center sm:text-left">
           <div className="text-xs font-extrabold uppercase text-amber-400">Workshop Logo</div>
           <p className="text-xs text-slate-400">
-            Stored in database and shown on both the billing counter and printed invoices.
+            Stored in Cloud Firestore and shown on both the billing counter and printed invoices.
           </p>
           <div className="flex flex-wrap justify-center sm:justify-start gap-2">
             <label className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer">

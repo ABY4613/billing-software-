@@ -21,6 +21,12 @@ import { AdminBackupTab } from './AdminBackupTab.jsx';
 import { HondaTechLogo } from '../HondaTechLogo.jsx';
 import { ReceiptPrintView } from '../ReceiptPrintView.jsx';
 import { DEFAULT_WORKSHOP_SETTINGS } from '../../constants/defaults.js';
+import {
+  getAdminSettings,
+  getDashboardStats,
+  getInvoiceById,
+  signOutAdmin,
+} from '../../lib/dataService.js';
 import { formatINR } from '../../utils/formatters.js';
 
 const TABS = [
@@ -52,28 +58,23 @@ export function AdminDashboard({ user, initialTab = 'overview', onLogout }) {
   }, [toast]);
 
   const loadOverview = useCallback(async () => {
-    const [dRes, sRes] = await Promise.all([
-      fetch('/api/admin/dashboard', { cache: 'no-store' }),
-      fetch('/api/admin/settings', { cache: 'no-store' }),
-    ]);
-    if (dRes.ok) {
-      const d = await dRes.json();
+    try {
+      const [d, s] = await Promise.all([getDashboardStats(), getAdminSettings()]);
       setDashboardData(d);
-    }
-    if (sRes.ok) {
-      const s = await sRes.json();
-      if (s.settings) {
+      if (s) {
         setWorkshopSettings({
-          shopName: s.settings.shop_name,
-          shopSubtitle: s.settings.shop_subtitle,
-          badgeText: s.settings.badge_text,
-          shopAddress: s.settings.address,
-          shopPhone: s.settings.phone,
-          customLogoData: s.settings.logo_data || '',
+          shopName: s.shopName,
+          shopSubtitle: s.shopSubtitle,
+          badgeText: s.badgeText,
+          shopAddress: s.address,
+          shopPhone: s.phone,
+          customLogoData: s.logoData || '',
         });
       }
+    } catch (err) {
+      notify(err?.message || 'Failed to load dashboard.', 'error');
     }
-  }, []);
+  }, [notify]);
 
   useEffect(() => {
     if (activeTab === 'overview') {
@@ -105,7 +106,7 @@ export function AdminDashboard({ user, initialTab = 'overview', onLogout }) {
   }, []);
 
   const handleLogout = async () => {
-    await fetch('/api/auth/logout', { method: 'POST' });
+    await signOutAdmin();
     onLogout();
   };
 
@@ -126,14 +127,10 @@ export function AdminDashboard({ user, initialTab = 'overview', onLogout }) {
                 Workshop Control Panel
               </h1>
               <p className="text-xs text-slate-400">
-                Signed in as <strong className="text-slate-200">{user.username}</strong> ({user.role})
-                {dashboardData?.storageMode && (
-                  <span className="ml-2 px-2 py-0.5 rounded-full bg-slate-800 text-amber-300 font-bold text-[10px] uppercase">
-                    {dashboardData.storageMode === 'firebase'
-                      ? 'Firebase Firestore'
-                      : 'Local PC Storage'}
-                  </span>
-                )}
+                Signed in as <strong className="text-slate-200">{user.email}</strong> ({user.role})
+                <span className="ml-2 px-2 py-0.5 rounded-full bg-slate-800 text-amber-300 font-bold text-[10px] uppercase">
+                  Firebase Cloud Firestore
+                </span>
               </p>
             </div>
 
@@ -179,7 +176,6 @@ export function AdminDashboard({ user, initialTab = 'overview', onLogout }) {
             })}
           </div>
 
-          {/* Toast Feedback */}
           {toast && (
             <div
               className={`rounded-xl px-4 py-3 text-xs sm:text-sm font-bold border ${
@@ -192,10 +188,8 @@ export function AdminDashboard({ user, initialTab = 'overview', onLogout }) {
             </div>
           )}
 
-          {/* Tab Content */}
           {activeTab === 'overview' && (
             <div className="space-y-5">
-              {/* KPI Cards */}
               <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
                   <div className="text-[11px] font-bold uppercase text-slate-400">Total Bills</div>
@@ -235,7 +229,6 @@ export function AdminDashboard({ user, initialTab = 'overview', onLogout }) {
                 </div>
               </div>
 
-              {/* Recent Invoices */}
               <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
                 <div className="p-4 border-b border-slate-800 flex items-center justify-between">
                   <h2 className="text-sm font-extrabold uppercase tracking-wider text-amber-400">
@@ -283,9 +276,8 @@ export function AdminDashboard({ user, initialTab = 'overview', onLogout }) {
                             <button
                               type="button"
                               onClick={async () => {
-                                const res = await fetch(`/api/admin/invoices/${inv.id}`);
-                                const d = await res.json();
-                                if (res.ok && d.invoice) handleReprintInvoice(d.invoice, 'a4');
+                                const full = await getInvoiceById(inv.id);
+                                if (full) handleReprintInvoice(full, 'a4');
                               }}
                               className="p-1.5 rounded-lg bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-amber-400 cursor-pointer"
                               title="Reprint A4 Invoice"
@@ -303,16 +295,23 @@ export function AdminDashboard({ user, initialTab = 'overview', onLogout }) {
           )}
 
           {activeTab === 'bills' && (
-            <AdminBillsTab onReprintInvoice={handleReprintInvoice} onNotify={notify} />
+            <AdminBillsTab userEmail={user.email} onReprintInvoice={handleReprintInvoice} onNotify={notify} />
           )}
-          {activeTab === 'customers' && <AdminCustomersTab onNotify={notify} />}
-          {activeTab === 'services' && <AdminServicesTab onNotify={notify} />}
-          {activeTab === 'settings' && <AdminSettingsTab onNotify={notify} />}
-          {activeTab === 'backups' && <AdminBackupTab onNotify={notify} />}
+          {activeTab === 'customers' && (
+            <AdminCustomersTab userEmail={user.email} onNotify={notify} />
+          )}
+          {activeTab === 'services' && (
+            <AdminServicesTab userEmail={user.email} onNotify={notify} />
+          )}
+          {activeTab === 'settings' && (
+            <AdminSettingsTab userEmail={user.email} onNotify={notify} />
+          )}
+          {activeTab === 'backups' && (
+            <AdminBackupTab userEmail={user.email} onNotify={notify} />
+          )}
         </div>
       </div>
 
-      {/* Print-only views when reprinting directly from Admin Dashboard */}
       {reprintPayload && (
         <>
           <div className="a4-invoice-sheet hidden bg-white text-slate-900 p-6">
@@ -381,7 +380,7 @@ export function AdminDashboard({ user, initialTab = 'overview', onLogout }) {
               </thead>
               <tbody>
                 {(reprintPayload.invoice.items || []).map((it, idx) => (
-                  <tr key={it.id || idx}>
+                  <tr key={idx}>
                     <td className="border border-slate-500 p-2 text-center">{idx + 1}</td>
                     <td className="border border-slate-500 p-2 font-semibold">{it.particulars}</td>
                     <td className="border border-slate-500 p-2 text-center">{it.quantity}</td>
@@ -434,8 +433,8 @@ export function AdminDashboard({ user, initialTab = 'overview', onLogout }) {
               vehNo: reprintPayload.invoice.vehicle_reg_no,
               vehModel: reprintPayload.invoice.vehicle_model,
             }}
-            items={(reprintPayload.invoice.items || []).map((it) => ({
-              id: it.id,
+            items={(reprintPayload.invoice.items || []).map((it, idx) => ({
+              id: idx,
               desc: it.particulars,
               qty: it.quantity,
               rate: it.rate,

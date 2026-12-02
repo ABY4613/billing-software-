@@ -4,6 +4,7 @@ import React, { Suspense, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { AdminDashboard } from '../../components/admin/AdminDashboard.jsx';
 import { AdminLogin } from '../../components/admin/AdminLogin.jsx';
+import { getAdminSetupStatus, subscribeAdminAuth } from '../../lib/dataService.js';
 
 function AdminPageContent() {
   const searchParams = useSearchParams();
@@ -12,40 +13,38 @@ function AdminPageContent() {
     checking: true,
     user: null,
     needsInitialSetup: false,
-    dbConfigured: true,
-    storageMode: 'local',
+    cloudReady: true,
+    cloudError: '',
   });
 
   useEffect(() => {
-    let active = true;
-    fetch('/api/auth/me', { cache: 'no-store' })
-      .then(async (res) => {
-        if (!active) return;
-        if (res.ok) {
-          const data = await res.json();
-          setAuthState({
-            checking: false,
-            user: data.authenticated ? data.user || null : null,
-            needsInitialSetup: Boolean(data.needsInitialSetup),
-            dbConfigured: data.dbConfigured !== false,
-            storageMode: data.storageMode || 'local',
-          });
-        } else {
-          setAuthState((s) => ({ ...s, checking: false, user: null }));
-        }
-      })
-      .catch(() => {
-        if (active) setAuthState((s) => ({ ...s, checking: false, user: null }));
-      });
+    let mounted = true;
+
+    getAdminSetupStatus().then((setup) => {
+      if (!mounted) return;
+      setAuthState((s) => ({
+        ...s,
+        needsInitialSetup: setup.needsInitialSetup,
+        cloudReady: setup.cloudReady,
+        cloudError: setup.error || '',
+      }));
+    });
+
+    const unsub = subscribeAdminAuth(({ user, checking }) => {
+      if (!mounted) return;
+      setAuthState((s) => ({ ...s, user, checking }));
+    });
+
     return () => {
-      active = false;
+      mounted = false;
+      unsub();
     };
   }, []);
 
   if (authState.checking) {
     return (
       <div className="min-h-screen flex items-center justify-center text-sm font-bold text-slate-400">
-        Checking admin session...
+        Checking Firebase admin session...
       </div>
     );
   }
@@ -54,8 +53,8 @@ function AdminPageContent() {
     return (
       <AdminLogin
         needsInitialSetup={authState.needsInitialSetup}
-        dbConfigured={authState.dbConfigured}
-        storageMode={authState.storageMode}
+        cloudReady={authState.cloudReady}
+        cloudError={authState.cloudError}
         onLoginSuccess={(u) =>
           setAuthState((s) => ({ ...s, user: u, needsInitialSetup: false }))
         }

@@ -4,9 +4,15 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, Lock, ShieldCheck, UserPlus } from 'lucide-react';
 import { HondaTechLogo } from '../HondaTechLogo.jsx';
+import { setupInitialAdmin, signInAdmin } from '../../lib/dataService.js';
 
-export function AdminLogin({ needsInitialSetup = false, dbConfigured = true, storageMode = 'local', onLoginSuccess }) {
-  const [username, setUsername] = useState('');
+export function AdminLogin({
+  needsInitialSetup = false,
+  cloudReady = true,
+  cloudError = '',
+  onLoginSuccess,
+}) {
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
@@ -23,20 +29,12 @@ export function AdminLogin({ needsInitialSetup = false, dbConfigured = true, sto
 
     setLoading(true);
     try {
-      const endpoint = needsInitialSetup ? '/api/auth/setup' : '/api/auth/login';
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Authentication failed.');
-        return;
-      }
-      onLoginSuccess(data.user);
-    } catch {
-      setError('Unable to reach server. Please try again.');
+      const user = needsInitialSetup
+        ? await setupInitialAdmin(email, password)
+        : await signInAdmin(email, password);
+      onLoginSuccess(user);
+    } catch (err) {
+      setError(err?.message || 'Authentication failed.');
     } finally {
       setLoading(false);
     }
@@ -52,34 +50,29 @@ export function AdminLogin({ needsInitialSetup = false, dbConfigured = true, sto
           <div className="mt-4 inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-amber-400 bg-amber-500/10 border border-amber-500/30 px-3 py-1 rounded-full">
             <ShieldCheck className="w-3.5 h-3.5" />
             <span>
-              {needsInitialSetup ? 'First-Time Admin Setup' : 'Secure Backend Access'}
+              {needsInitialSetup ? 'First-Time Admin Setup' : 'Secure Firebase Admin Access'}
             </span>
           </div>
           <h1 className="text-2xl font-extrabold text-white mt-2">HONDA TECH Admin</h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
             {needsInitialSetup
-              ? 'Create your workshop admin username and password (one-time setup).'
+              ? 'Create your workshop admin email and password (one-time setup).'
               : 'Sign in to manage invoices, customers, services, settings, and backups.'}
           </p>
-          <span className="mt-2 text-[11px] font-bold text-slate-400">
-            Storage:{' '}
-            <strong className="text-amber-300">
-              {storageMode === 'firebase'
-                ? 'Firebase Firestore'
-                : storageMode === 'local'
-                  ? 'Local PC Database'
-                  : 'Not Configured'}
-            </strong>
-          </span>
         </div>
 
-        {!dbConfigured && (
-          <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs font-semibold">
-            Firebase credentials are not configured in Vercel Environment Variables yet. Add{' '}
-            <code className="font-mono">FIREBASE_PROJECT_ID</code>,{' '}
-            <code className="font-mono">FIREBASE_CLIENT_EMAIL</code>,{' '}
-            <code className="font-mono">FIREBASE_PRIVATE_KEY</code>, and{' '}
-            <code className="font-mono">AUTH_SECRET</code> in Vercel, then redeploy.
+        {!cloudReady && (
+          <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs space-y-1.5">
+            <div className="font-bold">Firebase Setup Required (Free Spark Tier):</div>
+            <p>{cloudError || 'Enable Firestore Database & Email/Password Auth in Firebase Console.'}</p>
+            <a
+              href="https://console.firebase.google.com/project/hondatech-billing-4613/firestore"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-block underline text-amber-300 font-bold"
+            >
+              Open Firebase Console (hondatech-billing-4613) →
+            </a>
           </div>
         )}
 
@@ -92,16 +85,15 @@ export function AdminLogin({ needsInitialSetup = false, dbConfigured = true, sto
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1.5">
-              Admin Username
+              Admin Email
             </label>
             <input
-              type="text"
+              type="email"
               required
-              minLength={3}
-              autoComplete="username"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder={needsInitialSetup ? 'e.g. admin' : 'Enter admin username'}
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="e.g. hondatech@gmail.com"
               className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-white focus:outline-none focus:border-amber-500"
             />
           </div>
@@ -142,7 +134,7 @@ export function AdminLogin({ needsInitialSetup = false, dbConfigured = true, sto
 
           <button
             type="submit"
-            disabled={loading || !dbConfigured}
+            disabled={loading || !cloudReady}
             className="w-full flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black py-3 rounded-xl transition cursor-pointer disabled:opacity-50"
           >
             {needsInitialSetup ? <UserPlus className="w-4 h-4" /> : <Lock className="w-4 h-4" />}

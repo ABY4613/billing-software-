@@ -10,8 +10,28 @@ import {
   ShieldAlert,
   Upload,
 } from 'lucide-react';
+import {
+  createFirestoreBackup,
+  downloadFirestoreBackup,
+  listBackupsAndAudits,
+  listCustomers,
+  listInvoices,
+  listServices,
+  restoreFirestoreBackup,
+  triggerCsvDownload,
+} from '../../lib/dataService.js';
 
-export function AdminBackupTab({ onNotify }) {
+function downloadJsonFile(filename, data) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export function AdminBackupTab({ userEmail, onNotify }) {
   const [backups, setBackups] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -25,18 +45,15 @@ export function AdminBackupTab({ onNotify }) {
   const fetchBackupData = useCallback(async () => {
     setLoading(true);
     try {
-      const [bRes, aRes] = await Promise.all([
-        fetch('/api/admin/backups', { cache: 'no-store' }),
-        fetch('/api/admin/audit-logs', { cache: 'no-store' }),
-      ]);
-      const bData = await bRes.json();
-      const aData = await aRes.json();
-      if (bRes.ok) setBackups(bData.backups || []);
-      if (aRes.ok) setAuditLogs(aData.logs || []);
+      const data = await listBackupsAndAudits();
+      setBackups(data.backups || []);
+      setAuditLogs(data.auditLogs || []);
+    } catch (err) {
+      onNotify(err?.message || 'Failed to load backup history.', 'error');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onNotify]);
 
   useEffect(() => {
     fetchBackupData();
@@ -45,17 +62,63 @@ export function AdminBackupTab({ onNotify }) {
   const handleManualBackup = async () => {
     setCreating(true);
     try {
-      const res = await fetch('/api/admin/backups', { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) {
-        onNotify(data.error || 'Backup failed.', 'error');
-        return;
-      }
-      onNotify('Full database backup created successfully.', 'success');
+      const snapshot = await createFirestoreBackup(userEmail);
+      downloadJsonFile(
+        `honda-tech-firestore-backup-${new Date().toISOString().slice(0, 10)}.json`,
+        snapshot
+      );
+      onNotify('Full Firebase Firestore backup created & downloaded!', 'success');
       fetchBackupData();
+    } catch (err) {
+      onNotify(err?.message || 'Backup failed.', 'error');
     } finally {
       setCreating(false);
     }
+  };
+
+  const handleDownloadSnapshot = async (backupId) => {
+    try {
+      const snapshot = await downloadFirestoreBackup(backupId);
+      downloadJsonFile(`honda-tech-backup-${backupId}.json`, snapshot);
+    } catch (err) {
+      onNotify(err?.message || 'Could not download snapshot.', 'error');
+    }
+  };
+
+  const handleExportInvoicesCsv = async () => {
+    const rows = await listInvoices({ deleted: 'all' });
+    triggerCsvDownload(
+      `honda-tech-invoices-${new Date().toISOString().slice(0, 10)}.csv`,
+      ['Invoice No', 'Date', 'Customer', 'Mobile', 'Vehicle Reg', 'Subtotal', 'Discount', 'Grand Total'],
+      rows.map((r) => [
+        r.invoice_no,
+        String(r.invoice_date || '').slice(0, 10),
+        r.customer_name_snapshot,
+        r.customer_mobile_snapshot,
+        r.vehicle_reg_no,
+        r.subtotal,
+        r.discount,
+        r.grand_total,
+      ])
+    );
+  };
+
+  const handleExportCustomersCsv = async () => {
+    const rows = await listCustomers('');
+    triggerCsvDownload(
+      `honda-tech-customers-${new Date().toISOString().slice(0, 10)}.csv`,
+      ['Name', 'Mobile', 'Vehicles', 'Total Bills', 'Total Billed'],
+      rows.map((r) => [r.name, r.mobile || '', r.vehicle_numbers, r.invoice_count, r.total_billed])
+    );
+  };
+
+  const handleExportServicesCsv = async () => {
+    const { services } = await listServices('', 'all');
+    triggerCsvDownload(
+      `honda-tech-services-${new Date().toISOString().slice(0, 10)}.csv`,
+      ['Name', 'Category', 'Default Price', 'Active'],
+      services.map((s) => [s.name, s.category_name, s.default_price, s.is_active ? 'Yes' : 'No'])
+    );
   };
 
   const handleFileSelect = (e) => {
@@ -92,28 +155,21 @@ export function AdminBackupTab({ onNotify }) {
   const handleConfirmRestore = async () => {
     if (!restorePreview) return;
     if (restoreMode === 'replace' && !confirmOverwrite) {
-      onNotify('Tick the overwrite confirmation box before replacing existing database records.', 'error');
+      onNotify('Tick the overwrite confirmation box before replacing existing records.', 'error');
       return;
     }
     setRestoring(true);
     try {
-      const res = await fetch('/api/admin/backups/restore', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: restoreMode,
-          confirmOverwrite,
-          snapshot: restorePreview.payload,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        onNotify(data.error || 'Restore failed.', 'error');
-        return;
-      }
+      await restoreFirestoreBackup(
+        restorePreview.payload,
+        { mode: restoreMode, confirmOverwrite },
+        userEmail
+      );
       setRestorePreview(null);
-      onNotify('Database backup restored safely inside a transaction!', 'success');
+      onNotify('Database backup restored safely!', 'success');
       fetchBackupData();
+    } catch (err) {
+      onNotify(err?.message || 'Restore failed.', 'error');
     } finally {
       setRestoring(false);
     }
@@ -136,18 +192,15 @@ export function AdminBackupTab({ onNotify }) {
         </div>
       )}
 
-      {/* Actions & Exports */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-extrabold uppercase tracking-wider text-amber-400">
-                Database Backups &amp; Exports
-              </h3>
-              <p className="text-xs text-slate-400 mt-1">
-                Scheduled daily backups run automatically via Vercel Cron (<code className="text-slate-300">0 2 * * *</code> UTC) on Vercel Free Hobby tier, and manual snapshots can be created anytime.
-              </p>
-            </div>
+          <div>
+            <h3 className="text-sm font-extrabold uppercase tracking-wider text-amber-400">
+              Firestore Backups &amp; Exports (Free Spark Tier)
+            </h3>
+            <p className="text-xs text-slate-400 mt-1">
+              Create and download a complete JSON backup of your Firestore database anytime, or export CSV sheets for Excel.
+            </p>
           </div>
 
           <div className="flex flex-wrap gap-2.5">
@@ -158,7 +211,7 @@ export function AdminBackupTab({ onNotify }) {
               className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs sm:text-sm inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
             >
               <DatabaseBackup className="w-4 h-4" />
-              <span>{creating ? 'Creating Backup...' : 'Run Manual Backup Now'}</span>
+              <span>{creating ? 'Creating Backup...' : 'Run Manual Backup & Download'}</span>
             </button>
 
             <button
@@ -179,53 +232,54 @@ export function AdminBackupTab({ onNotify }) {
           </div>
 
           <div className="pt-2 border-t border-slate-800 flex flex-wrap gap-2">
-            <a
-              href="/api/admin/invoices?format=csv"
-              className="px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs font-bold text-emerald-400 inline-flex items-center gap-1.5"
+            <button
+              type="button"
+              onClick={handleExportInvoicesCsv}
+              className="px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs font-bold text-emerald-400 inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export Invoices CSV</span>
-            </a>
-            <a
-              href="/api/admin/customers?format=csv"
-              className="px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs font-bold text-emerald-400 inline-flex items-center gap-1.5"
+            </button>
+            <button
+              type="button"
+              onClick={handleExportCustomersCsv}
+              className="px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs font-bold text-emerald-400 inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export Customers CSV</span>
-            </a>
-            <a
-              href="/api/admin/services?format=csv"
-              className="px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs font-bold text-emerald-400 inline-flex items-center gap-1.5"
+            </button>
+            <button
+              type="button"
+              onClick={handleExportServicesCsv}
+              className="px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs font-bold text-emerald-400 inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export Services CSV</span>
-            </a>
+            </button>
           </div>
         </div>
 
-        {/* Backup & Recovery Procedure Guide */}
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-2 text-xs text-slate-300">
           <div className="text-sm font-extrabold uppercase tracking-wider text-amber-400">
             Backup &amp; Recovery Procedure
           </div>
           <ol className="list-decimal list-inside space-y-1.5 leading-relaxed">
             <li>
-              <strong>Create &amp; Download:</strong> Click <em>Run Manual Backup Now</em> and download the complete JSON snapshot to offline storage.
+              <strong>Create &amp; Save:</strong> Click <em>Run Manual Backup &amp; Download</em> at end of day to store a snapshot in Firestore and download a local JSON copy to your PC/Drive.
             </li>
             <li>
-              <strong>Automated Schedule:</strong> Vercel Cron calls <code className="text-amber-300">/api/cron/backup</code> daily using <code className="text-amber-300">CRON_SECRET</code>.
+              <strong>Free Spark Tier Note:</strong> Firebase Spark (free plan) does not run server cron functions; downloading a daily backup from here keeps an offline copy at zero cost.
             </li>
             <li>
-              <strong>Safe Merge Restore:</strong> By default, restore validates the JSON structure and inserts only missing records without overwriting active bills.
+              <strong>Safe Merge Restore:</strong> Validates the JSON structure and inserts only missing records without deleting existing bills.
             </li>
             <li>
-              <strong>Full Overwrite Restore:</strong> Only use <em>Overwrite &amp; Replace</em> after explicit confirmation when recovering from catastrophic data loss.
+              <strong>Overwrite Restore:</strong> Replaces Firestore collections only after explicit confirmation.
             </li>
           </ol>
         </div>
       </div>
 
-      {/* Restore Confirmation Card */}
       {restorePreview && (
         <div className="bg-slate-900 border-2 border-amber-500/60 rounded-2xl p-5 space-y-3">
           <div className="flex items-center gap-2 text-amber-400 font-extrabold text-sm">
@@ -264,7 +318,7 @@ export function AdminBackupTab({ onNotify }) {
                 className="accent-red-500"
               />
               <span>
-                <strong className="text-red-300">Overwrite Replace:</strong> Replaces current tables with this exact snapshot.
+                <strong className="text-red-300">Overwrite Replace:</strong> Replaces current collections with this exact snapshot.
               </span>
             </label>
           </div>
@@ -277,7 +331,7 @@ export function AdminBackupTab({ onNotify }) {
                 onChange={(e) => setConfirmOverwrite(e.target.checked)}
                 className="accent-red-500"
               />
-              <span>I confirm I want to overwrite existing database records with this backup.</span>
+              <span>I confirm I want to overwrite existing Firestore records with this backup.</span>
             </label>
           )}
 
@@ -301,7 +355,6 @@ export function AdminBackupTab({ onNotify }) {
         </div>
       )}
 
-      {/* Backup History Table */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
         <div className="p-4 border-b border-slate-800 flex items-center justify-between">
           <h3 className="text-sm font-extrabold uppercase tracking-wider text-amber-400">
@@ -339,7 +392,7 @@ export function AdminBackupTab({ onNotify }) {
               ) : backups.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-6 text-center text-slate-400">
-                    No backups recorded yet. Click &quot;Run Manual Backup Now&quot; to create your first snapshot.
+                    No backups recorded yet.
                   </td>
                 </tr>
               ) : (
@@ -373,13 +426,14 @@ export function AdminBackupTab({ onNotify }) {
                     </td>
                     <td className="py-2.5 px-3 text-right">
                       {b.backup_type !== 'restore' && b.status === 'completed' ? (
-                        <a
-                          href={`/api/admin/backups/${b.id}/download`}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-amber-400 text-xs font-bold transition"
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadSnapshot(b.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-amber-400 text-xs font-bold transition cursor-pointer"
                         >
                           <Download className="w-3.5 h-3.5" />
                           <span>JSON</span>
-                        </a>
+                        </button>
                       ) : (
                         <span className="text-xs text-slate-500">-</span>
                       )}
@@ -392,7 +446,6 @@ export function AdminBackupTab({ onNotify }) {
         </div>
       </div>
 
-      {/* Audit Trail */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
         <div className="p-4 border-b border-slate-800">
           <h3 className="text-sm font-extrabold uppercase tracking-wider text-amber-400">
