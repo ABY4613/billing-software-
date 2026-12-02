@@ -1,0 +1,181 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    background-color: #0b0f19;
+    color: #f1f5f9;
+  }
+}
+
+.font-banner {
+  font-family: 'Oswald', Impact, sans-serif;
+  letter-spacing: 0.08em;
+}
+
+.font-crest-script {
+  font-family: 'Pacifico', cursive, serif;
+}
+
+/* Pulsing animation for active microphone buttons */
+@keyframes pulse-ring {
+  0% {
+    transform: scale(0.96);
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.8);
+  }
+  70% {
+    transform: scale(1.04);
+    box-shadow: 0 0 0 14px rgba(239, 68, 68, 0);
+  }
+  100% {
+    transform: scale(0.96);
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0);
+  }
+}
+
+.mic-listening {
+  background: linear-gradient(135deg, #dc2626, #991b1b) !important;
+  color: #ffffff !important;
+  border-color: #f87171 !important;
+  animation: pulse-ring 1.3s infinite;
+}
+
+/* Custom Scrollbar for Dark UI */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0f172a;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+
+/* =========================================================
+   INK-SAVING CLEAN WHITE PRINT FORMATTING (@media print)
+   Supports both A4 Workshop Invoice and 80mm Receipt Modes
+   ========================================================= */
+@media print {
+  @page {
+    margin: 10mm;
+  }
+
+  html,
+  body {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-block {
+    display: block !important;
+  }
+
+  .print-only-flex {
+    display: flex !important;
+  }
+
+  /* A4 Invoice Print Mode */
+  body.print-a4 .a4-invoice-sheet {
+    display: block !important;
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    box-shadow: none !important;
+    border: 2px solid #1e293b !important;
+    border-radius: 8px !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 18px !important;
+  }
+
+  body.print-a4 .receipt-print-sheet {
+    display: none !important;
+  }
+
+  body.print-a4 .print-text-dark {
+    color: #0f172a !important;
+  }
+
+  body.print-a4 .print-subtext {
+    color: #334155 !important;
+  }
+
+  body.print-a4 .print-box {
+    background-color: #f8fafc !important;
+    border-color: #cbd5e1 !important;
+    color: #0f172a !important;
+  }
+
+  body.print-a4 .print-header-divider {
+    border-color: #334155 !important;
+  }
+
+  body.print-a4 input {
+    border: none !important;
+    background: transparent !important;
+    color: #0f172a !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+  }
+
+  body.print-a4 input::placeholder {
+    color: transparent !important;
+  }
+
+  body.print-a4 table,
+  body.print-a4 table th,
+  body.print-a4 table td {
+    border-color: #64748b !important;
+    color: #0f172a !important;
+    background-color: transparent !important;
+    padding: 6px 8px !important;
+  }
+
+  body.print-a4 table thead tr {
+    background-color: #f1f5f9 !important;
+  }
+
+  body.print-a4 .grand-total-print {
+    background-color: #0f172a !important;
+    color: #ffffff !important;
+  }
+
+  body.print-a4 .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* 80mm Thermal Receipt Print Mode */
+  body.print-receipt .a4-invoice-sheet {
+    display: none !important;
+  }
+
+  body.print-receipt .receipt-print-sheet {
+    display: block !important;
+    width: 74mm !important;
+    max-width: 74mm !important;
+    margin: 0 auto !important;
+    padding: 2mm !important;
+    background-color: #ffffff !important;
+    color: #000000 !important;
+    font-family: 'Inter', system-ui, sans-serif !important;
+    font-size: 11px !important;
+    line-height: 1.35 !important;
+  }
+}
