@@ -5,16 +5,16 @@ import { MapPin, Mic, Plus, Square, X } from 'lucide-react';
 import { HondaTechLogo } from './HondaTechLogo.jsx';
 import { formatINR, roundCurrency } from '../utils/formatters.js';
 
-function MicButton({ isListening, disabled, onClick, title, size = 'md' }) {
+function MicButton({ isListening, visible, onClick, title, size = 'md' }) {
+  if (!visible) return null;
   const sizeClass = size === 'sm' ? 'w-7 h-7' : size === 'row' ? 'w-8 h-8' : 'w-9 h-9';
   return (
     <button
       type="button"
       onClick={onClick}
-      disabled={disabled}
       title={title}
       aria-label={title}
-      className={`no-print shrink-0 ${sizeClass} rounded-lg border flex items-center justify-center transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+      className={`no-print shrink-0 ${sizeClass} rounded-lg border flex items-center justify-center transition cursor-pointer ${
         isListening
           ? 'mic-listening'
           : 'bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-amber-400 border-slate-700'
@@ -163,7 +163,7 @@ export function InvoiceCard({
             />
             <MicButton
               isListening={activeTarget === 'custName'}
-              disabled={!isVoiceSupported}
+              visible={isVoiceSupported}
               onClick={() =>
                 onDictateField({
                   targetKey: 'custName',
@@ -200,7 +200,7 @@ export function InvoiceCard({
             />
             <MicButton
               isListening={activeTarget === 'vehNo'}
-              disabled={!isVoiceSupported}
+              visible={isVoiceSupported}
               onClick={() =>
                 onDictateField({
                   targetKey: 'vehNo',
@@ -235,7 +235,7 @@ export function InvoiceCard({
             />
             <MicButton
               isListening={activeTarget === 'vehModel'}
-              disabled={!isVoiceSupported}
+              visible={isVoiceSupported}
               onClick={() =>
                 onDictateField({
                   targetKey: 'vehModel',
@@ -270,7 +270,7 @@ export function InvoiceCard({
             />
             <MicButton
               isListening={activeTarget === 'custPhone'}
-              disabled={!isVoiceSupported}
+              visible={isVoiceSupported}
               onClick={() =>
                 onDictateField({
                   targetKey: 'custPhone',
@@ -332,7 +332,7 @@ export function InvoiceCard({
                       <MicButton
                         size="row"
                         isListening={activeTarget === `desc:${item.id}`}
-                        disabled={!isVoiceSupported}
+                        visible={isVoiceSupported}
                         onClick={() =>
                           onDictateField({
                             targetKey: `desc:${item.id}`,
@@ -369,7 +369,7 @@ export function InvoiceCard({
                       <MicButton
                         size="row"
                         isListening={activeTarget === `rate:${item.id}`}
-                        disabled={!isVoiceSupported}
+                        visible={isVoiceSupported}
                         onClick={() =>
                           onDictateField({
                             targetKey: `rate:${item.id}`,
@@ -440,7 +440,7 @@ export function InvoiceCard({
                 />
                 <MicButton
                   isListening={activeTarget === `desc:${item.id}`}
-                  disabled={!isVoiceSupported}
+                  visible={isVoiceSupported}
                   onClick={() =>
                     onDictateField({
                       targetKey: `desc:${item.id}`,
@@ -483,7 +483,7 @@ export function InvoiceCard({
                     />
                     <MicButton
                       isListening={activeTarget === `rate:${item.id}`}
-                      disabled={!isVoiceSupported}
+                      visible={isVoiceSupported}
                       onClick={() =>
                         onDictateField({
                           targetKey: `rate:${item.id}`,
@@ -514,15 +514,16 @@ export function InvoiceCard({
             <span>Add Blank Row</span>
           </button>
 
-          <button
-            type="button"
-            onClick={onSmartVoiceCommand}
-            disabled={!isVoiceSupported}
-            className="flex items-center gap-2 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-bold px-4 py-2.5 rounded-xl transition cursor-pointer text-sm disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            <Mic className="w-4 h-4 text-amber-400" />
-            <span>Voice Command</span>
-          </button>
+          {isVoiceSupported && (
+            <button
+              type="button"
+              onClick={onSmartVoiceCommand}
+              className="flex items-center gap-2 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-bold px-4 py-2.5 rounded-xl transition cursor-pointer text-sm"
+            >
+              <Mic className="w-4 h-4 text-amber-400" />
+              <span>Voice Command</span>
+            </button>
+          )}
         </div>
 
         <div className="w-full sm:w-80 ml-auto space-y-2.5 text-sm">
@@ -547,7 +548,7 @@ export function InvoiceCard({
               <MicButton
                 size="sm"
                 isListening={activeTarget === 'discount'}
-                disabled={!isVoiceSupported}
+                visible={isVoiceSupported}
                 onClick={() =>
                   onDictateField({
                     targetKey: 'discount',

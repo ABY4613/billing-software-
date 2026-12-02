@@ -69,12 +69,24 @@ export function formatInvoiceNumber(prefix, num) {
 }
 
 /**
- * Format vehicle registration text into clean uppercase spacing.
+ * Format vehicle registration text into clean uppercase spacing (e.g. "kl03ab1234" -> "KL 03 AB 1234").
  */
 export function normalizeVehicleReg(input) {
+  const compact = String(input || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  if (!compact) return '';
+
+  // Match standard Indian RTO plate: State(2) + RTO(1-2 digits) + Series(1-3 letters) + Number(1-4 digits)
+  const rtoMatch = compact.match(/^([A-Z]{2})(\d{1,2})([A-Z]{1,3})(\d{1,4})$/);
+  if (rtoMatch) {
+    return `${rtoMatch[1]} ${rtoMatch[2]} ${rtoMatch[3]} ${rtoMatch[4]}`;
+  }
+
+  // Fallback: separate letter/digit boundaries cleanly
   return String(input || '')
     .toUpperCase()
-    .replace(/[^A-Z0-9\s-]/g, ' ')
+    .replace(/[^A-Z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }

@@ -79,26 +79,59 @@ export function BillingApp() {
     actions: [],
   });
 
+  const [lastVoiceUndo, setLastVoiceUndo] = useState(null);
+
   const {
     isSupported: isVoiceSupported,
+    isOnline,
     activeTarget,
+    remainingSeconds,
+    transcriptBox,
     status,
     notifyStatus,
     startFieldDictation,
     startSmartVoiceCommand,
     stopListening,
-  } = useSpeechInput({ language, continuous: continuousVoice });
+  } = useSpeechInput({ language, continuous: continuousVoice, services });
 
   const totals = useMemo(() => calculateInvoiceTotals(items, discount), [items, discount]);
 
   const totalsRef = useRef(totals);
   const itemsRef = useRef(items);
+  const customerRef = useRef(customer);
+  const discountRef = useRef(discount);
   useEffect(() => {
     totalsRef.current = totals;
   }, [totals]);
   useEffect(() => {
     itemsRef.current = items;
   }, [items]);
+  useEffect(() => {
+    customerRef.current = customer;
+  }, [customer]);
+  useEffect(() => {
+    discountRef.current = discount;
+  }, [discount]);
+
+  const captureUndoSnapshot = useCallback((label) => {
+    setLastVoiceUndo({
+      label,
+      customer: { ...customerRef.current },
+      items: itemsRef.current.map((r) => ({ ...r })),
+      discount: discountRef.current,
+    });
+  }, []);
+
+  const handleUndoLastVoice = useCallback(() => {
+    if (!lastVoiceUndo) return;
+    setCustomer(lastVoiceUndo.customer);
+    setItems(lastVoiceUndo.items);
+    setDiscount(lastVoiceUndo.discount);
+    setSavedInvoiceId(null);
+    const label = lastVoiceUndo.label;
+    setLastVoiceUndo(null);
+    notifyStatus(`Undid last voice action (${label}).`, 'ready');
+  }, [lastVoiceUndo, notifyStatus]);
 
   const loadBootstrap = useCallback(async (updateInvoiceNumber = true) => {
     try {
@@ -148,27 +181,38 @@ export function BillingApp() {
     });
   }, []);
 
-  const insertOrAppendItem = useCallback((itemName, qty = 1, rate = '', serviceId = null) => {
+  const insertManyItems = useCallback((list) => {
     setErrors((prev) => ({ ...prev, items: undefined }));
     setSavedInvoiceId(null);
     setItems((prev) => {
-      const emptyIdx = prev.findIndex(
-        (row) => String(row.desc || '').trim() === '' && (!row.rate || Number(row.rate) === 0)
-      );
-      if (emptyIdx !== -1) {
-        const updated = [...prev];
-        updated[emptyIdx] = {
-          ...updated[emptyIdx],
-          serviceId,
-          desc: itemName,
-          qty,
-          rate: rate === '' ? '' : String(rate),
-        };
-        return updated;
+      const updated = prev.map((r) => ({ ...r }));
+      for (const entry of list) {
+        const emptyIdx = updated.findIndex(
+          (row) => String(row.desc || '').trim() === '' && (!row.rate || Number(row.rate) === 0)
+        );
+        const rateStr = entry.price === '' || entry.price === undefined ? '' : String(entry.price);
+        if (emptyIdx !== -1) {
+          updated[emptyIdx] = {
+            ...updated[emptyIdx],
+            serviceId: entry.serviceId || null,
+            desc: entry.item,
+            qty: entry.qty || 1,
+            rate: rateStr,
+          };
+        } else {
+          updated.push(createBlankRow(entry.item, entry.qty || 1, rateStr, entry.serviceId || null));
+        }
       }
-      return [...prev, createBlankRow(itemName, qty, rate === '' ? '' : String(rate), serviceId)];
+      return updated;
     });
   }, []);
+
+  const insertOrAppendItem = useCallback(
+    (itemName, qty = 1, rate = '', serviceId = null) => {
+      insertManyItems([{ item: itemName, qty, price: rate, serviceId }]);
+    },
+    [insertManyItems]
+  );
 
   const handleSelectQuickService = useCallback(
     (service) => {
@@ -426,17 +470,66 @@ export function BillingApp() {
     ]
   );
 
-  // Full Voice Command Executor (ADD, EDIT, REMOVE, DISCOUNT, SHOW TOTAL, SAVE, NEW BILL)
+  // Full Voice Command Executor (ADD, MULTI-ADD, CUSTOMER/VEHICLE/MOBILE, EDIT, REMOVE, DISCOUNT, SHOW TOTAL, SAVE, NEW BILL)
   const handleVoiceCommandExecution = useCallback(
     (command) => {
       const currentItems = itemsRef.current;
 
       switch (command.type) {
         case 'ADD_ITEM': {
-          insertOrAppendItem(command.item, command.qty || 1, command.price);
+          captureUndoSnapshot(`Add ${command.item}`);
+          insertOrAppendItem(command.item, command.qty || 1, command.price, command.serviceId || null);
           return {
             tone: 'success',
             message: `Voice Added: "${command.item}" × ${command.qty || 1} — ₹${command.price || 0}`,
+          };
+        }
+
+        case 'ADD_ITEMS': {
+          captureUndoSnapshot(`Add ${command.items.length} items`);
+          insertManyItems(command.items);
+          const summary = command.items
+            .map((it) => `"${it.item}"${it.qty > 1 ? ` ×${it.qty}` : ''} ₹${it.price || 0}`)
+            .join(', ');
+          return {
+            tone: 'success',
+            message: `Voice Added (${command.items.length}): ${summary}`,
+          };
+        }
+
+        case 'SET_CUSTOMER_NAME': {
+          captureUndoSnapshot('Customer Name');
+          handleCustomerChange('custName', command.value);
+          return {
+            tone: 'success',
+            message: `Customer Name set to "${command.value}"`,
+          };
+        }
+
+        case 'SET_VEHICLE_NO': {
+          captureUndoSnapshot('Vehicle Number');
+          handleCustomerChange('vehNo', command.value);
+          return {
+            tone: 'success',
+            message: `Vehicle Reg No. set to "${command.value}"`,
+          };
+        }
+
+        case 'SET_VEHICLE_MODEL': {
+          captureUndoSnapshot('Vehicle Model');
+          handleCustomerChange('vehModel', command.value);
+          return {
+            tone: 'success',
+            message: `Vehicle Model set to "${command.value}"`,
+          };
+        }
+
+        case 'SET_MOBILE': {
+          captureUndoSnapshot('Customer Mobile');
+          handleCustomerChange('custPhone', command.value);
+          return {
+            tone: 'success',
+            message: `Mobile Number set to "${command.value}"`,
           };
         }
 
@@ -459,6 +552,7 @@ export function BillingApp() {
                   label: `Update All (${matches.length})`,
                   style: 'primary',
                   onClick: () => {
+                    captureUndoSnapshot(`Update ${matches.length} prices`);
                     const matchIds = new Set(matches.map((m) => m.row.id));
                     setItems((prev) =>
                       prev.map((r) => (matchIds.has(r.id) ? { ...r, rate: String(command.price) } : r))
@@ -477,6 +571,7 @@ export function BillingApp() {
             };
           }
           const targetRow = matches[0].row;
+          captureUndoSnapshot(`Update ${targetRow.desc} price`);
           handleItemChange(targetRow.id, 'rate', String(command.price));
           return {
             tone: 'success',
@@ -496,13 +591,13 @@ export function BillingApp() {
             }
             targetRow = matches[0].row;
           } else {
-            // Update last non-empty row
             const nonEmpty = currentItems.filter((r) => String(r.desc || '').trim() !== '');
             targetRow = nonEmpty[nonEmpty.length - 1] || currentItems[0];
           }
           if (!targetRow) {
             return { tone: 'warning', message: 'No active row to update quantity.' };
           }
+          captureUndoSnapshot(`Update ${targetRow.desc || 'item'} qty`);
           handleItemChange(targetRow.id, 'qty', String(command.qty));
           return {
             tone: 'success',
@@ -529,6 +624,7 @@ export function BillingApp() {
                   label: `Remove All (${matches.length})`,
                   style: 'danger',
                   onClick: () => {
+                    captureUndoSnapshot(`Remove ${matches.length} items`);
                     const ids = new Set(matches.map((m) => m.row.id));
                     setItems((prev) => {
                       const next = prev.filter((r) => !ids.has(r.id));
@@ -548,6 +644,7 @@ export function BillingApp() {
             };
           }
           const targetRow = matches[0].row;
+          captureUndoSnapshot(`Remove ${targetRow.desc}`);
           handleDeleteRow(targetRow.id);
           return {
             tone: 'success',
@@ -556,6 +653,7 @@ export function BillingApp() {
         }
 
         case 'SET_DISCOUNT': {
+          captureUndoSnapshot('Set Discount');
           handleDiscountChange(String(command.amount));
           return {
             tone: 'success',
@@ -564,6 +662,7 @@ export function BillingApp() {
         }
 
         case 'CLEAR_DISCOUNT': {
+          captureUndoSnapshot('Clear Discount');
           handleDiscountChange('0');
           return {
             tone: 'success',
@@ -584,7 +683,7 @@ export function BillingApp() {
           saveBillToBackend({ shouldPrint: false });
           return {
             tone: 'success',
-            message: 'Saving bill to database...',
+            message: 'Saving bill...',
             allowContinuous: false,
           };
         }
@@ -602,12 +701,15 @@ export function BillingApp() {
         default:
           return {
             tone: 'warning',
-            message: 'Command not recognized. Try "Add engine oil 450" or "Add discount 50".',
+            message: 'Command not recognized. Try "Add engine oil 450" or "Discount 50".',
           };
       }
     },
     [
+      captureUndoSnapshot,
       insertOrAppendItem,
+      insertManyItems,
+      handleCustomerChange,
       handleItemChange,
       handleDeleteRow,
       handleDiscountChange,
@@ -620,6 +722,19 @@ export function BillingApp() {
   const handleSmartVoiceCommand = useCallback(() => {
     startSmartVoiceCommand({ onCommand: handleVoiceCommandExecution });
   }, [startSmartVoiceCommand, handleVoiceCommandExecution]);
+
+  const handleDictateFieldWithUndo = useCallback(
+    (opts) => {
+      startFieldDictation({
+        ...opts,
+        onValue: (val, raw) => {
+          captureUndoSnapshot(opts.targetKey);
+          opts.onValue(val, raw);
+        },
+      });
+    },
+    [startFieldDictation, captureUndoSnapshot]
+  );
 
   return (
     <div className="print-page-shell min-h-screen py-4 sm:py-5 px-3 sm:px-6 lg:px-8">
@@ -650,8 +765,13 @@ export function BillingApp() {
           onContinuousChange={setContinuousVoice}
           onSmartVoiceCommand={handleSmartVoiceCommand}
           activeTarget={activeTarget}
+          remainingSeconds={remainingSeconds}
+          transcriptBox={transcriptBox}
           status={status}
           isVoiceSupported={isVoiceSupported}
+          isOnline={isOnline}
+          canUndoVoice={Boolean(lastVoiceUndo)}
+          onUndoLastVoice={handleUndoLastVoice}
         />
 
         <QuickAddServices services={services} onSelectService={handleSelectQuickService} />
@@ -684,7 +804,7 @@ export function BillingApp() {
           totals={totals}
           activeTarget={activeTarget}
           isVoiceSupported={isVoiceSupported}
-          onDictateField={startFieldDictation}
+          onDictateField={handleDictateFieldWithUndo}
           onSmartVoiceCommand={handleSmartVoiceCommand}
         />
 
