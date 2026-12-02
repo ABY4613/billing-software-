@@ -4,6 +4,7 @@ import React from 'react';
 import Link from 'next/link';
 import { Languages, Mic, ShieldCheck, Square } from 'lucide-react';
 import { VOICE_LANGUAGES } from '../constants/defaults.js';
+import { InstallAppButton } from './InstallAppButton.jsx';
 
 export function VoiceControlBar({
   language,
@@ -73,6 +74,8 @@ export function VoiceControlBar({
             <ShieldCheck className="w-4 h-4 shrink-0" />
             <span>Admin Dashboard</span>
           </Link>
+
+          <InstallAppButton />
         </div>
 
         {/* Big Smart Voice Command Button */}

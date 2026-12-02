@@ -19,6 +19,7 @@ import { AdminServicesTab } from './AdminServicesTab.jsx';
 import { AdminSettingsTab } from './AdminSettingsTab.jsx';
 import { AdminBackupTab } from './AdminBackupTab.jsx';
 import { HondaTechLogo } from '../HondaTechLogo.jsx';
+import { InstallAppButton } from '../InstallAppButton.jsx';
 import { ReceiptPrintView } from '../ReceiptPrintView.jsx';
 import { DEFAULT_WORKSHOP_SETTINGS } from '../../constants/defaults.js';
 import {
@@ -135,6 +136,7 @@ export function AdminDashboard({ user, initialTab = 'overview', onLogout }) {
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
+              <InstallAppButton />
               <Link
                 href="/"
                 className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs sm:text-sm inline-flex items-center gap-1.5 transition"

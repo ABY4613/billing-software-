@@ -3,9 +3,18 @@ import '../index.css';
 export const metadata = {
   title: 'HONDA TECH | Two Wheeler Service Centre - Voice Billing',
   description: 'HONDA TECH Two-Wheeler Workshop Billing Management System',
+  manifest: '/manifest.json',
   icons: {
-    icon: '/favicon.svg',
+    icon: [
+      { url: '/favicon.svg', type: 'image/svg+xml' },
+      { url: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+    ],
+    apple: '/icon-192.png',
   },
+};
+
+export const viewport = {
+  themeColor: '#0b0f19',
 };
 
 export default function RootLayout({ children }) {
