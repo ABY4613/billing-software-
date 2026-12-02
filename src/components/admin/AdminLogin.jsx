@@ -66,12 +66,12 @@ export function AdminLogin({
             <div className="font-bold">Firebase Setup Required (Free Spark Tier):</div>
             <p>{cloudError || 'Enable Firestore Database & Email/Password Auth in Firebase Console.'}</p>
             <a
-              href="https://console.firebase.google.com/project/hondatech-billing-4613/firestore"
+              href="https://console.firebase.google.com/project/billing-software-c543c/firestore"
               target="_blank"
               rel="noreferrer"
               className="inline-block underline text-amber-300 font-bold"
             >
-              Open Firebase Console (hondatech-billing-4613) →
+              Open Firebase Console (billing-software-c543c) →
             </a>
           </div>
         )}

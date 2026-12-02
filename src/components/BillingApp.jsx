@@ -561,11 +561,11 @@ export function BillingApp() {
             <div className="flex items-center gap-2.5">
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
               <span>
-                <strong>Enable Cloud Firestore:</strong> Enable Firestore Database &amp; Email/Password Auth in your free Firebase project (<code className="font-mono">hondatech-billing-4613</code>) to save bills online.
+                <strong>Enable Cloud Firestore:</strong> Enable Firestore Database &amp; Email/Password Auth in your free Firebase project (<code className="font-mono">billing-software-c543c</code>) to save bills online.
               </span>
             </div>
             <a
-              href="https://console.firebase.google.com/project/hondatech-billing-4613/firestore"
+              href="https://console.firebase.google.com/project/billing-software-c543c/firestore"
               target="_blank"
               rel="noreferrer"
               className="text-xs font-extrabold text-amber-300 underline"

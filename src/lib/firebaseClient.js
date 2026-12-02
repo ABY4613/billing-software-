@@ -5,13 +5,14 @@ import { getAuth } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 
 export const FIREBASE_WEB_CONFIG = {
-  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || 'AIzaSyCtH255O96-7wmrjYfnqnJOlVa27DTfzMU',
-  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || 'hondatech-billing-4613.firebaseapp.com',
-  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || 'hondatech-billing-4613',
+  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || 'AIzaSyAfn54AzRGeCRV4h-7UGUnDPHNE-AfsPV4',
+  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || 'billing-software-c543c.firebaseapp.com',
+  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || 'billing-software-c543c',
   storageBucket:
-    process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || 'hondatech-billing-4613.firebasestorage.app',
-  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || '665226207045',
-  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || '1:665226207045:web:e8b63204ab399b4785682c',
+    process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || 'billing-software-c543c.firebasestorage.app',
+  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || '477009834774',
+  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || '1:477009834774:web:393d0a1f53d845c3aad637',
+  measurementId: process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID || 'G-B7MD7MMDKF',
 };
 
 export function isFirebaseClientConfigured() {
