@@ -1,14 +1,16 @@
 import { NextResponse } from 'next/server';
-import { query, isDatabaseConfigured } from '../../../lib/server/db.js';
+import { getStorageMode, getStore, isDatabaseConfigured } from '../../../lib/server/store.js';
 import { formatInvoiceNumber } from '../../../utils/formatters.js';
 import { DEFAULT_SERVICES, DEFAULT_WORKSHOP_SETTINGS } from '../../../constants/defaults.js';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
+  const storageMode = getStorageMode();
   if (!isDatabaseConfigured()) {
     return NextResponse.json({
       dbConfigured: false,
+      storageMode,
       settings: {
         shopName: DEFAULT_WORKSHOP_SETTINGS.shopName,
         shopSubtitle: DEFAULT_WORKSHOP_SETTINGS.shopSubtitle,
@@ -36,18 +38,10 @@ export async function GET() {
   }
 
   try {
-    const [settingsRes, servicesRes] = await Promise.all([
-      query('SELECT * FROM workshop_settings WHERE id = 1 LIMIT 1'),
-      query(
-        `SELECT s.id, s.name, s.default_price, s.sort_order, c.name AS category_name
-         FROM services s
-         LEFT JOIN service_categories c ON c.id = s.category_id
-         WHERE s.is_deleted = FALSE AND s.is_active = TRUE
-         ORDER BY s.sort_order ASC, s.id ASC`
-      ),
-    ]);
+    const store = getStore();
+    const state = await store.readState();
+    const ws = state.workshop_settings;
 
-    const ws = settingsRes.rows[0];
     const settings = ws
       ? {
           shopName: ws.shop_name,
@@ -64,33 +58,38 @@ export async function GET() {
         }
       : DEFAULT_WORKSHOP_SETTINGS;
 
-    // Ensure nextInvoiceNo is unused
+    const categoriesById = new Map(
+      (state.service_categories || []).map((c) => [Number(c.id), c.name])
+    );
+    const activeServices = (state.services || [])
+      .filter((s) => !s.is_deleted && s.is_active)
+      .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0) || a.id - b.id)
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        rate: Number(s.default_price),
+        categoryName: categoriesById.get(Number(s.category_id)) || 'General',
+      }));
+
+    const usedInvoices = new Set(
+      (state.invoices || []).map((i) => String(i.invoice_no || '').toLowerCase())
+    );
     let candidate = settings.nextInvoiceNumber;
-    while (true) {
-      const candidateStr = formatInvoiceNumber(settings.invoicePrefix, candidate);
-      const exists = await query(
-        'SELECT 1 FROM invoices WHERE LOWER(invoice_no) = LOWER($1) LIMIT 1',
-        [candidateStr]
-      );
-      if (!exists.rows[0]) break;
+    while (usedInvoices.has(formatInvoiceNumber(settings.invoicePrefix, candidate).toLowerCase())) {
       candidate += 1;
     }
 
     return NextResponse.json({
       dbConfigured: true,
+      storageMode,
       settings,
-      services: servicesRes.rows.map((r) => ({
-        id: r.id,
-        name: r.name,
-        rate: Number(r.default_price),
-        categoryName: r.category_name || 'General',
-      })),
+      services: activeServices,
       nextInvoiceNo: formatInvoiceNumber(settings.invoicePrefix, candidate),
     });
   } catch (err) {
     console.error('[GET /api/bootstrap]', err);
     return NextResponse.json(
-      { error: 'Failed to load workshop bootstrap data.', dbConfigured: true },
+      { error: 'Failed to load workshop bootstrap data.', dbConfigured: true, storageMode },
       { status: 500 }
     );
   }

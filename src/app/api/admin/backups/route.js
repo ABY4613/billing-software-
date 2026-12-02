@@ -1,6 +1,6 @@
 import { getClientIp, requireAdmin } from '../../../../lib/server/auth.js';
 import { createDatabaseBackup } from '../../../../lib/server/backupService.js';
-import { query } from '../../../../lib/server/db.js';
+import { getStore } from '../../../../lib/server/store.js';
 import { handleApiError, jsonError, jsonOk } from '../../../../lib/server/http.js';
 
 export const dynamic = 'force-dynamic';
@@ -10,13 +10,14 @@ export async function GET(request) {
     const auth = await requireAdmin(request);
     if (!auth.ok) return jsonError(auth.error, auth.status);
 
-    const res = await query(
-      `SELECT id, backup_type, status, record_counts, file_size_bytes, error_message, created_by, created_at
-       FROM backup_logs
-       ORDER BY created_at DESC
-       LIMIT 50`
-    );
-    return jsonOk({ backups: res.rows });
+    const store = getStore();
+    const state = await store.readState();
+    const backups = [...(state.backup_logs || [])]
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || b.id - a.id)
+      .slice(0, 50)
+      .map(({ payload: _omit, ...meta }) => meta);
+
+    return jsonOk({ backups });
   } catch (err) {
     return handleApiError(err, 'Failed to fetch backup history.');
   }

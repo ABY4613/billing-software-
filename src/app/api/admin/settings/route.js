@@ -1,6 +1,6 @@
 import { getClientIp, requireAdmin } from '../../../../lib/server/auth.js';
-import { query } from '../../../../lib/server/db.js';
-import { recordAuditLog } from '../../../../lib/server/audit.js';
+import { appendAuditLog } from '../../../../lib/server/audit.js';
+import { getStore } from '../../../../lib/server/store.js';
 import { handleApiError, jsonError, jsonOk } from '../../../../lib/server/http.js';
 
 export const dynamic = 'force-dynamic';
@@ -9,8 +9,9 @@ export async function GET(request) {
   try {
     const auth = await requireAdmin(request);
     if (!auth.ok) return jsonError(auth.error, auth.status);
-    const res = await query('SELECT * FROM workshop_settings WHERE id = 1 LIMIT 1');
-    return jsonOk({ settings: res.rows[0] || null });
+    const store = getStore();
+    const state = await store.readState();
+    return jsonOk({ settings: state.workshop_settings || null });
   } catch (err) {
     return handleApiError(err, 'Failed to load workshop settings.');
   }
@@ -36,48 +37,38 @@ export async function PUT(request) {
 
     if (!shopName) return jsonError('Workshop name is required.', 400);
 
-    const res = await query(
-      `UPDATE workshop_settings SET
-        shop_name = $1,
-        shop_subtitle = $2,
-        badge_text = $3,
-        address = $4,
-        phone = $5,
-        logo_data = $6,
-        invoice_prefix = $7,
-        next_invoice_number = $8,
-        default_discount = $9,
-        tax_enabled = $10,
-        tax_rate = $11,
-        updated_at = NOW()
-       WHERE id = 1
-       RETURNING *`,
-      [
-        shopName,
-        shopSubtitle,
-        badgeText,
+    const store = getStore();
+    const settings = await store.mutate(async (state) => {
+      state.workshop_settings = {
+        id: 1,
+        shop_name: shopName,
+        shop_subtitle: shopSubtitle,
+        badge_text: badgeText,
         address,
         phone,
-        logoData,
-        invoicePrefix,
-        nextInvoiceNumber,
-        defaultDiscount.toFixed(2),
-        taxEnabled,
-        taxRate.toFixed(2),
-      ]
-    );
+        logo_data: logoData,
+        invoice_prefix: invoicePrefix,
+        next_invoice_number: nextInvoiceNumber,
+        default_discount: Number(defaultDiscount.toFixed(2)),
+        tax_enabled: taxEnabled,
+        tax_rate: Number(taxRate.toFixed(2)),
+        updated_at: new Date().toISOString(),
+      };
 
-    await recordAuditLog(null, {
-      actorUserId: auth.session.userId,
-      actorUsername: auth.session.username,
-      action: 'UPDATE_SETTINGS',
-      entityType: 'workshop_settings',
-      entityId: 1,
-      details: { shopName, invoicePrefix, nextInvoiceNumber },
-      ipAddress: getClientIp(request),
+      appendAuditLog(store, state, {
+        actorUserId: auth.session.userId,
+        actorUsername: auth.session.username,
+        action: 'UPDATE_SETTINGS',
+        entityType: 'workshop_settings',
+        entityId: 1,
+        details: { shopName, invoicePrefix, nextInvoiceNumber },
+        ipAddress: getClientIp(request),
+      });
+
+      return state.workshop_settings;
     });
 
-    return jsonOk({ settings: res.rows[0] });
+    return jsonOk({ settings });
   } catch (err) {
     return handleApiError(err, 'Failed to update workshop settings.');
   }

@@ -1,6 +1,6 @@
 import { getClientIp, requireAdmin } from '../../../../../lib/server/auth.js';
-import { query } from '../../../../../lib/server/db.js';
-import { recordAuditLog } from '../../../../../lib/server/audit.js';
+import { appendAuditLog } from '../../../../../lib/server/audit.js';
+import { getStore } from '../../../../../lib/server/store.js';
 import { handleApiError, jsonError, jsonOk } from '../../../../../lib/server/http.js';
 
 export async function DELETE(request, context) {
@@ -10,21 +10,33 @@ export async function DELETE(request, context) {
     const { id } = await context.params;
     const catId = Number(id);
 
-    await query('UPDATE services SET category_id = NULL WHERE category_id = $1', [catId]);
-    const res = await query('DELETE FROM service_categories WHERE id = $1 RETURNING *', [catId]);
-    if (!res.rows[0]) return jsonError('Category not found.', 404);
+    const store = getStore();
+    const deleted = await store.mutate(async (state) => {
+      const idx = (state.service_categories || []).findIndex((c) => Number(c.id) === catId);
+      if (idx === -1) return null;
 
-    await recordAuditLog(null, {
-      actorUserId: auth.session.userId,
-      actorUsername: auth.session.username,
-      action: 'DELETE_CATEGORY',
-      entityType: 'service_category',
-      entityId: catId,
-      details: { name: res.rows[0].name },
-      ipAddress: getClientIp(request),
+      const [removed] = state.service_categories.splice(idx, 1);
+      for (const s of state.services || []) {
+        if (Number(s.category_id) === catId) {
+          s.category_id = null;
+        }
+      }
+
+      appendAuditLog(store, state, {
+        actorUserId: auth.session.userId,
+        actorUsername: auth.session.username,
+        action: 'DELETE_CATEGORY',
+        entityType: 'service_category',
+        entityId: catId,
+        details: { name: removed.name },
+        ipAddress: getClientIp(request),
+      });
+
+      return removed;
     });
 
-    return jsonOk({ category: res.rows[0] });
+    if (!deleted) return jsonError('Category not found.', 404);
+    return jsonOk({ category: deleted });
   } catch (err) {
     return handleApiError(err, 'Failed to delete category.');
   }

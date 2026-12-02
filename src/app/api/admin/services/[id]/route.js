@@ -1,6 +1,6 @@
 import { getClientIp, requireAdmin } from '../../../../../lib/server/auth.js';
-import { query } from '../../../../../lib/server/db.js';
-import { recordAuditLog } from '../../../../../lib/server/audit.js';
+import { appendAuditLog } from '../../../../../lib/server/audit.js';
+import { getStore } from '../../../../../lib/server/store.js';
 import { handleApiError, jsonError, jsonOk } from '../../../../../lib/server/http.js';
 
 export async function PUT(request, context) {
@@ -22,26 +22,35 @@ export async function PUT(request, context) {
       return jsonError('Price must be 0 or greater.', 400);
     }
 
-    const res = await query(
-      `UPDATE services
-       SET category_id = $1, name = $2, default_price = $3, is_active = $4, sort_order = $5, updated_at = NOW()
-       WHERE id = $6 AND is_deleted = FALSE
-       RETURNING *`,
-      [categoryId, name, defaultPrice.toFixed(2), isActive, sortOrder, svcId]
-    );
-    if (!res.rows[0]) return jsonError('Service not found.', 404);
+    const store = getStore();
+    const updated = await store.mutate(async (state) => {
+      const svc = (state.services || []).find(
+        (s) => Number(s.id) === svcId && !s.is_deleted
+      );
+      if (!svc) return null;
 
-    await recordAuditLog(null, {
-      actorUserId: auth.session.userId,
-      actorUsername: auth.session.username,
-      action: 'UPDATE_SERVICE',
-      entityType: 'service',
-      entityId: svcId,
-      details: { name, default_price: defaultPrice.toFixed(2), is_active: isActive },
-      ipAddress: getClientIp(request),
+      svc.category_id = categoryId;
+      svc.name = name;
+      svc.default_price = Number(defaultPrice.toFixed(2));
+      svc.is_active = isActive;
+      svc.sort_order = sortOrder;
+      svc.updated_at = new Date().toISOString();
+
+      appendAuditLog(store, state, {
+        actorUserId: auth.session.userId,
+        actorUsername: auth.session.username,
+        action: 'UPDATE_SERVICE',
+        entityType: 'service',
+        entityId: svcId,
+        details: { name, default_price: svc.default_price, is_active: isActive },
+        ipAddress: getClientIp(request),
+      });
+
+      return svc;
     });
 
-    return jsonOk({ service: res.rows[0] });
+    if (!updated) return jsonError('Service not found.', 404);
+    return jsonOk({ service: updated });
   } catch (err) {
     return handleApiError(err, 'Failed to update service.');
   }
@@ -54,24 +63,32 @@ export async function DELETE(request, context) {
     const { id } = await context.params;
     const svcId = Number(id);
 
-    // Soft-delete preserves historical invoice_items references
-    const res = await query(
-      'UPDATE services SET is_deleted = TRUE, is_active = FALSE, updated_at = NOW() WHERE id = $1 AND is_deleted = FALSE RETURNING *',
-      [svcId]
-    );
-    if (!res.rows[0]) return jsonError('Service not found.', 404);
+    const store = getStore();
+    const deleted = await store.mutate(async (state) => {
+      const svc = (state.services || []).find(
+        (s) => Number(s.id) === svcId && !s.is_deleted
+      );
+      if (!svc) return null;
 
-    await recordAuditLog(null, {
-      actorUserId: auth.session.userId,
-      actorUsername: auth.session.username,
-      action: 'DELETE_SERVICE',
-      entityType: 'service',
-      entityId: svcId,
-      details: { name: res.rows[0].name },
-      ipAddress: getClientIp(request),
+      svc.is_deleted = true;
+      svc.is_active = false;
+      svc.updated_at = new Date().toISOString();
+
+      appendAuditLog(store, state, {
+        actorUserId: auth.session.userId,
+        actorUsername: auth.session.username,
+        action: 'DELETE_SERVICE',
+        entityType: 'service',
+        entityId: svcId,
+        details: { name: svc.name },
+        ipAddress: getClientIp(request),
+      });
+
+      return svc;
     });
 
-    return jsonOk({ service: res.rows[0] });
+    if (!deleted) return jsonError('Service not found.', 404);
+    return jsonOk({ service: deleted });
   } catch (err) {
     return handleApiError(err, 'Failed to delete service.');
   }

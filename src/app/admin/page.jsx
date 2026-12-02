@@ -8,8 +8,13 @@ import { AdminLogin } from '../../components/admin/AdminLogin.jsx';
 function AdminPageContent() {
   const searchParams = useSearchParams();
   const initialTab = searchParams.get('tab') || 'overview';
-  const [user, setUser] = useState(null);
-  const [checking, setChecking] = useState(true);
+  const [authState, setAuthState] = useState({
+    checking: true,
+    user: null,
+    needsInitialSetup: false,
+    dbConfigured: true,
+    storageMode: 'local',
+  });
 
   useEffect(() => {
     let active = true;
@@ -18,23 +23,26 @@ function AdminPageContent() {
         if (!active) return;
         if (res.ok) {
           const data = await res.json();
-          setUser(data.authenticated ? data.user || null : null);
+          setAuthState({
+            checking: false,
+            user: data.authenticated ? data.user || null : null,
+            needsInitialSetup: Boolean(data.needsInitialSetup),
+            dbConfigured: data.dbConfigured !== false,
+            storageMode: data.storageMode || 'local',
+          });
         } else {
-          setUser(null);
+          setAuthState((s) => ({ ...s, checking: false, user: null }));
         }
       })
       .catch(() => {
-        if (active) setUser(null);
-      })
-      .finally(() => {
-        if (active) setChecking(false);
+        if (active) setAuthState((s) => ({ ...s, checking: false, user: null }));
       });
     return () => {
       active = false;
     };
   }, []);
 
-  if (checking) {
+  if (authState.checking) {
     return (
       <div className="min-h-screen flex items-center justify-center text-sm font-bold text-slate-400">
         Checking admin session...
@@ -42,15 +50,24 @@ function AdminPageContent() {
     );
   }
 
-  if (!user) {
-    return <AdminLogin onLoginSuccess={(u) => setUser(u)} />;
+  if (!authState.user) {
+    return (
+      <AdminLogin
+        needsInitialSetup={authState.needsInitialSetup}
+        dbConfigured={authState.dbConfigured}
+        storageMode={authState.storageMode}
+        onLoginSuccess={(u) =>
+          setAuthState((s) => ({ ...s, user: u, needsInitialSetup: false }))
+        }
+      />
+    );
   }
 
   return (
     <AdminDashboard
-      user={user}
+      user={authState.user}
       initialTab={initialTab}
-      onLogout={() => setUser(null)}
+      onLogout={() => setAuthState((s) => ({ ...s, user: null }))}
     />
   );
 }

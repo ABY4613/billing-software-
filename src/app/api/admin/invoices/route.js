@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireAdmin } from '../../../../lib/server/auth.js';
-import { query } from '../../../../lib/server/db.js';
+import { getStore } from '../../../../lib/server/store.js';
 import { buildCsv, handleApiError, jsonError, jsonOk } from '../../../../lib/server/http.js';
 
 export const dynamic = 'force-dynamic';
@@ -11,58 +11,60 @@ export async function GET(request) {
     if (!auth.ok) return jsonError(auth.error, auth.status);
 
     const { searchParams } = new URL(request.url);
-    const q = (searchParams.get('q') || '').trim();
-    const invoiceNo = (searchParams.get('invoiceNo') || '').trim();
-    const customer = (searchParams.get('customer') || '').trim();
-    const vehicleNo = (searchParams.get('vehicleNo') || '').trim();
+    const q = (searchParams.get('q') || '').trim().toLowerCase();
+    const invoiceNo = (searchParams.get('invoiceNo') || '').trim().toLowerCase();
+    const customer = (searchParams.get('customer') || '').trim().toLowerCase();
+    const vehicleNo = (searchParams.get('vehicleNo') || '').trim().toLowerCase();
     const dateFrom = (searchParams.get('dateFrom') || '').trim();
     const dateTo = (searchParams.get('dateTo') || '').trim();
-    const deletedMode = searchParams.get('deleted') || 'active'; // active | deleted | all
+    const deletedMode = searchParams.get('deleted') || 'active';
     const format = searchParams.get('format') || 'json';
 
-    const where = [];
-    const params = [];
-    const addParam = (val) => {
-      params.push(val);
-      return `$${params.length}`;
-    };
-
-    if (deletedMode === 'active') where.push('i.is_deleted = FALSE');
-    else if (deletedMode === 'deleted') where.push('i.is_deleted = TRUE');
-
-    if (q) {
-      const p = addParam(`%${q}%`);
-      where.push(
-        `(i.invoice_no ILIKE ${p} OR i.customer_name_snapshot ILIKE ${p} OR i.customer_mobile_snapshot ILIKE ${p} OR i.vehicle_reg_no ILIKE ${p} OR i.vehicle_model ILIKE ${p})`
-      );
-    }
-    if (invoiceNo) {
-      where.push(`i.invoice_no ILIKE ${addParam(`%${invoiceNo}%`)}`);
-    }
-    if (customer) {
-      const p = addParam(`%${customer}%`);
-      where.push(`(i.customer_name_snapshot ILIKE ${p} OR i.customer_mobile_snapshot ILIKE ${p})`);
-    }
-    if (vehicleNo) {
-      where.push(`i.vehicle_reg_no ILIKE ${addParam(`%${vehicleNo}%`)}`);
-    }
-    if (dateFrom) {
-      where.push(`i.invoice_date::date >= ${addParam(dateFrom)}::date`);
-    }
-    if (dateTo) {
-      where.push(`i.invoice_date::date <= ${addParam(dateTo)}::date`);
+    const store = getStore();
+    const state = await store.readState();
+    const itemCounts = new Map();
+    for (const item of state.invoice_items || []) {
+      const invId = Number(item.invoice_id);
+      itemCounts.set(invId, (itemCounts.get(invId) || 0) + 1);
     }
 
-    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
-    const res = await query(
-      `SELECT i.*,
-              (SELECT COUNT(*)::int FROM invoice_items ii WHERE ii.invoice_id = i.id) AS item_count
-       FROM invoices i
-       ${whereSql}
-       ORDER BY i.invoice_date DESC, i.id DESC
-       LIMIT 300`,
-      params
-    );
+    const filtered = (state.invoices || [])
+      .filter((inv) => {
+        if (deletedMode === 'active' && inv.is_deleted) return false;
+        if (deletedMode === 'deleted' && !inv.is_deleted) return false;
+        if (q) {
+          const hay = [
+            inv.invoice_no,
+            inv.customer_name_snapshot,
+            inv.customer_mobile_snapshot,
+            inv.vehicle_reg_no,
+            inv.vehicle_model,
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        if (invoiceNo && !String(inv.invoice_no || '').toLowerCase().includes(invoiceNo)) {
+          return false;
+        }
+        if (customer) {
+          const hay = `${inv.customer_name_snapshot || ''} ${inv.customer_mobile_snapshot || ''}`.toLowerCase();
+          if (!hay.includes(customer)) return false;
+        }
+        if (vehicleNo && !String(inv.vehicle_reg_no || '').toLowerCase().includes(vehicleNo)) {
+          return false;
+        }
+        const invDay = String(inv.invoice_date || '').slice(0, 10);
+        if (dateFrom && invDay < dateFrom) return false;
+        if (dateTo && invDay > dateTo) return false;
+        return true;
+      })
+      .sort((a, b) => String(b.invoice_date).localeCompare(String(a.invoice_date)) || b.id - a.id)
+      .slice(0, 300)
+      .map((inv) => ({
+        ...inv,
+        item_count: itemCounts.get(Number(inv.id)) || 0,
+      }));
 
     if (format === 'csv') {
       const csv = buildCsv(
@@ -80,9 +82,9 @@ export async function GET(request) {
           'Payment Method',
           'Deleted',
         ],
-        res.rows.map((r) => [
+        filtered.map((r) => [
           r.invoice_no,
-          new Date(r.invoice_date).toISOString().slice(0, 10),
+          String(r.invoice_date || '').slice(0, 10),
           r.customer_name_snapshot,
           r.customer_mobile_snapshot,
           r.vehicle_reg_no,
@@ -104,7 +106,7 @@ export async function GET(request) {
       });
     }
 
-    return jsonOk({ invoices: res.rows });
+    return jsonOk({ invoices: filtered });
   } catch (err) {
     return handleApiError(err, 'Failed to fetch invoices.');
   }

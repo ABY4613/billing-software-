@@ -3,12 +3,13 @@ import {
   SESSION_COOKIE_NAME,
   checkRateLimit,
   createSessionToken,
+  ensureInitialAdminSeeded,
   getClientIp,
   verifyPassword,
 } from '../../../../lib/server/auth.js';
-import { ensureInitialAdminSeeded, query } from '../../../../lib/server/db.js';
-import { handleApiError, jsonError } from '../../../../lib/server/http.js';
 import { recordAuditLog } from '../../../../lib/server/audit.js';
+import { getStore } from '../../../../lib/server/store.js';
+import { handleApiError, jsonError } from '../../../../lib/server/http.js';
 
 export async function POST(request) {
   try {
@@ -28,14 +29,14 @@ export async function POST(request) {
 
     await ensureInitialAdminSeeded();
 
-    const userRes = await query(
-      'SELECT id, username, password_hash, role, is_active FROM admin_users WHERE LOWER(username) = LOWER($1) LIMIT 1',
-      [username]
+    const store = getStore();
+    const state = await store.readState();
+    const user = (state.admin_users || []).find(
+      (u) => String(u.username || '').toLowerCase() === username.toLowerCase()
     );
-    const user = userRes.rows[0];
 
     if (!user || !user.is_active) {
-      await recordAuditLog(null, {
+      await recordAuditLog({
         actorUsername: username,
         action: 'LOGIN_FAILED',
         entityType: 'auth',
@@ -47,7 +48,7 @@ export async function POST(request) {
 
     const valid = await verifyPassword(password, user.password_hash);
     if (!valid) {
-      await recordAuditLog(null, {
+      await recordAuditLog({
         actorUserId: user.id,
         actorUsername: user.username,
         action: 'LOGIN_FAILED',
@@ -59,7 +60,7 @@ export async function POST(request) {
     }
 
     const token = await createSessionToken(user);
-    await recordAuditLog(null, {
+    await recordAuditLog({
       actorUserId: user.id,
       actorUsername: user.username,
       action: 'LOGIN_SUCCESS',

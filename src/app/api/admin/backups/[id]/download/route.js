@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireAdmin } from '../../../../../../lib/server/auth.js';
-import { query } from '../../../../../../lib/server/db.js';
+import { getBackupSnapshotById } from '../../../../../../lib/server/backupService.js';
 import { handleApiError, jsonError } from '../../../../../../lib/server/http.js';
 
 export const dynamic = 'force-dynamic';
@@ -11,21 +11,17 @@ export async function GET(request, context) {
     if (!auth.ok) return jsonError(auth.error, auth.status);
 
     const { id } = await context.params;
-    const backupId = Number(id);
-    const res = await query(
-      'SELECT id, payload, created_at FROM backup_logs WHERE id = $1 AND payload IS NOT NULL LIMIT 1',
-      [backupId]
-    );
-    if (!res.rows[0]) {
+    const found = await getBackupSnapshotById(id);
+    if (!found) {
       return jsonError('Backup snapshot not found.', 404);
     }
 
-    const dateTag = new Date(res.rows[0].created_at).toISOString().slice(0, 10);
-    return new NextResponse(JSON.stringify(res.rows[0].payload, null, 2), {
+    const dateTag = new Date(found.entry.created_at).toISOString().slice(0, 10);
+    return new NextResponse(JSON.stringify(found.snapshot, null, 2), {
       status: 200,
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
-        'Content-Disposition': `attachment; filename="honda-tech-db-backup-${res.rows[0].id}-${dateTag}.json"`,
+        'Content-Disposition': `attachment; filename="honda-tech-backup-${found.entry.id}-${dateTag}.json"`,
       },
     });
   } catch (err) {

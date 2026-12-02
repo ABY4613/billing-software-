@@ -1,21 +1,28 @@
-import { query } from './db.js';
+import { getStore } from './store.js';
 
-export async function recordAuditLog(
-  client,
+export function appendAuditLog(
+  store,
+  state,
   { actorUserId = null, actorUsername = 'system', action, entityType, entityId = '', details = {}, ipAddress = '' }
 ) {
-  const executor = client || { query };
-  await executor.query(
-    `INSERT INTO audit_logs (actor_user_id, actor_username, action, entity_type, entity_id, details, ip_address)
-     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)`,
-    [
-      actorUserId,
-      actorUsername,
-      action,
-      entityType,
-      String(entityId),
-      JSON.stringify(details || {}),
-      ipAddress,
-    ]
-  );
+  const id = store.nextId(state, 'audit_logs');
+  state.audit_logs = state.audit_logs || [];
+  state.audit_logs.push({
+    id,
+    actor_user_id: actorUserId,
+    actor_username: actorUsername,
+    action,
+    entity_type: entityType,
+    entity_id: String(entityId),
+    details: details || {},
+    ip_address: ipAddress,
+    created_at: new Date().toISOString(),
+  });
+}
+
+export async function recordAuditLog(payload) {
+  const store = getStore();
+  await store.mutate(async (state) => {
+    appendAuditLog(store, state, payload);
+  });
 }

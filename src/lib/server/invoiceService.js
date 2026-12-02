@@ -1,7 +1,12 @@
-import { calculateInvoiceTotals, formatInvoiceNumber, normalizeVehicleReg, roundCurrency } from '../../utils/formatters.js';
+import {
+  calculateInvoiceTotals,
+  formatInvoiceNumber,
+  normalizeVehicleReg,
+  roundCurrency,
+} from '../../utils/formatters.js';
 import { validateBillForSave } from '../../utils/validators.js';
-import { withTransaction, query } from './db.js';
-import { recordAuditLog } from './audit.js';
+import { appendAuditLog } from './audit.js';
+import { getStore } from './store.js';
 
 function createHttpError(message, statusCode, extra = {}) {
   const err = new Error(message);
@@ -10,74 +15,92 @@ function createHttpError(message, statusCode, extra = {}) {
   return err;
 }
 
-/**
- * Find or create customer & vehicle inside an active DB transaction.
- */
-async function resolveCustomerAndVehicle(client, { custName, custPhone, vehNo, vehModel }) {
+function resolveCustomerAndVehicle(store, state, { custName, custPhone, vehNo, vehModel }) {
   const cleanName = String(custName || '').trim();
   const cleanPhone = String(custPhone || '').trim();
   const cleanVehNo = normalizeVehicleReg(vehNo);
   const cleanModel = String(vehModel || '').trim();
+  const now = new Date().toISOString();
 
-  let customerId = null;
+  state.customers = state.customers || [];
+  state.vehicles = state.vehicles || [];
+
+  let customer = null;
   if (cleanPhone) {
-    const byPhone = await client.query(
-      'SELECT id FROM customers WHERE mobile = $1 AND is_deleted = FALSE ORDER BY id ASC LIMIT 1',
-      [cleanPhone]
+    customer = state.customers.find(
+      (c) => !c.is_deleted && String(c.mobile || '').trim() === cleanPhone
     );
-    if (byPhone.rows[0]) {
-      customerId = byPhone.rows[0].id;
-    }
+  }
+  if (!customer) {
+    customer = state.customers.find(
+      (c) =>
+        !c.is_deleted &&
+        String(c.name || '').toLowerCase() === cleanName.toLowerCase() &&
+        String(c.mobile || '').trim() === cleanPhone
+    );
+  }
+  if (!customer) {
+    customer = {
+      id: store.nextId(state, 'customers'),
+      name: cleanName,
+      mobile: cleanPhone,
+      notes: '',
+      is_deleted: false,
+      deleted_at: null,
+      created_at: now,
+      updated_at: now,
+    };
+    state.customers.push(customer);
   }
 
-  if (!customerId) {
-    const byName = await client.query(
-      'SELECT id FROM customers WHERE LOWER(name) = LOWER($1) AND COALESCE(mobile, \'\') = $2 AND is_deleted = FALSE LIMIT 1',
-      [cleanName, cleanPhone]
-    );
-    if (byName.rows[0]) {
-      customerId = byName.rows[0].id;
-    }
-  }
-
-  if (!customerId) {
-    const insertedCust = await client.query(
-      'INSERT INTO customers (name, mobile) VALUES ($1, $2) RETURNING id',
-      [cleanName, cleanPhone]
-    );
-    customerId = insertedCust.rows[0].id;
-  }
-
-  let vehicleId = null;
+  let vehicle = null;
   if (cleanVehNo) {
-    const existingVeh = await client.query(
-      'SELECT id, model FROM vehicles WHERE UPPER(reg_no) = UPPER($1) AND is_deleted = FALSE LIMIT 1',
-      [cleanVehNo]
+    vehicle = state.vehicles.find(
+      (v) => !v.is_deleted && String(v.reg_no || '').toUpperCase() === cleanVehNo.toUpperCase()
     );
-    if (existingVeh.rows[0]) {
-      vehicleId = existingVeh.rows[0].id;
-      if (cleanModel && !existingVeh.rows[0].model) {
-        await client.query(
-          'UPDATE vehicles SET model = $1, updated_at = NOW() WHERE id = $2',
-          [cleanModel, vehicleId]
-        );
+    if (vehicle) {
+      if (cleanModel && !vehicle.model) {
+        vehicle.model = cleanModel;
+        vehicle.updated_at = now;
       }
     } else {
-      const insertedVeh = await client.query(
-        'INSERT INTO vehicles (customer_id, reg_no, model) VALUES ($1, $2, $3) RETURNING id',
-        [customerId, cleanVehNo, cleanModel]
-      );
-      vehicleId = insertedVeh.rows[0].id;
+      vehicle = {
+        id: store.nextId(state, 'vehicles'),
+        customer_id: customer.id,
+        reg_no: cleanVehNo,
+        model: cleanModel,
+        is_deleted: false,
+        created_at: now,
+        updated_at: now,
+      };
+      state.vehicles.push(vehicle);
     }
   }
 
-  return { customerId, vehicleId, cleanName, cleanPhone, cleanVehNo, cleanModel };
+  return {
+    customerId: customer.id,
+    vehicleId: vehicle ? vehicle.id : null,
+    cleanName,
+    cleanPhone,
+    cleanVehNo,
+    cleanModel,
+  };
 }
 
-/**
- * Create a new invoice inside a PostgreSQL transaction with duplicate protection & historical snapshots.
- */
-export async function createInvoiceRecord(payload, actor = { userId: null, username: 'counter', ipAddress: '' }) {
+function buildNextAvailableInvoiceNo(state) {
+  const prefix = state.workshop_settings?.invoice_prefix || 'HT-';
+  let candidate = Number(state.workshop_settings?.next_invoice_number || 1001);
+  const used = new Set((state.invoices || []).map((i) => String(i.invoice_no || '').toLowerCase()));
+  while (used.has(formatInvoiceNumber(prefix, candidate).toLowerCase())) {
+    candidate += 1;
+  }
+  return formatInvoiceNumber(prefix, candidate);
+}
+
+export async function createInvoiceRecord(
+  payload,
+  actor = { userId: null, username: 'counter', ipAddress: '' }
+) {
   const validation = validateBillForSave({
     invoiceNo: payload.invoiceNo,
     billDate: payload.billDate,
@@ -106,72 +129,57 @@ export async function createInvoiceRecord(payload, actor = { userId: null, usern
     ? payload.paymentMethod
     : 'cash';
 
-  return withTransaction(async (client) => {
-    const dup = await client.query(
-      'SELECT id, invoice_no FROM invoices WHERE LOWER(invoice_no) = LOWER($1) LIMIT 1',
-      [cleanInvoiceNo]
+  const store = getStore();
+  return store.mutate(async (state) => {
+    state.invoices = state.invoices || [];
+    state.invoice_items = state.invoice_items || [];
+
+    const dup = state.invoices.find(
+      (i) => String(i.invoice_no || '').toLowerCase() === cleanInvoiceNo.toLowerCase()
     );
-    if (dup.rows[0]) {
-      const settingsRes = await client.query(
-        'SELECT invoice_prefix, next_invoice_number FROM workshop_settings WHERE id = 1'
-      );
-      const prefix = settingsRes.rows[0]?.invoice_prefix || 'HT-';
-      let nextNum = Number(settingsRes.rows[0]?.next_invoice_number || 1001);
-      while (true) {
-        const candidate = formatInvoiceNumber(prefix, nextNum);
-        const exists = await client.query(
-          'SELECT 1 FROM invoices WHERE LOWER(invoice_no) = LOWER($1) LIMIT 1',
-          [candidate]
-        );
-        if (!exists.rows[0]) break;
-        nextNum += 1;
-      }
+    if (dup) {
       throw createHttpError(`Invoice number "${cleanInvoiceNo}" already exists.`, 409, {
         code: 'DUPLICATE_INVOICE_NO',
-        suggestedInvoiceNo: formatInvoiceNumber(prefix, nextNum),
+        suggestedInvoiceNo: buildNextAvailableInvoiceNo(state),
       });
     }
 
     const { customerId, vehicleId, cleanName, cleanPhone, cleanVehNo, cleanModel } =
-      await resolveCustomerAndVehicle(client, payload);
+      resolveCustomerAndVehicle(store, state, payload);
 
-    const invoiceDateValue = payload.billDate
+    const now = new Date().toISOString();
+    const invoiceDateObj = payload.billDate
       ? new Date(`${payload.billDate}T${new Date().toTimeString().slice(0, 8)}`)
       : new Date();
-    const safeInvoiceDate = Number.isNaN(invoiceDateValue.getTime())
-      ? new Date()
-      : invoiceDateValue;
+    const invoiceDateIso = Number.isNaN(invoiceDateObj.getTime())
+      ? now
+      : invoiceDateObj.toISOString();
 
-    const invInsert = await client.query(
-      `INSERT INTO invoices (
-        invoice_no, invoice_date, customer_id, vehicle_id,
-        customer_name_snapshot, customer_mobile_snapshot,
-        vehicle_reg_no, vehicle_model,
-        subtotal, discount, grand_total,
-        payment_status, payment_method, notes
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-      RETURNING *`,
-      [
-        cleanInvoiceNo,
-        safeInvoiceDate.toISOString(),
-        customerId,
-        vehicleId,
-        cleanName,
-        cleanPhone,
-        cleanVehNo,
-        cleanModel,
-        totals.subtotal.toFixed(2),
-        totals.appliedDiscount.toFixed(2),
-        totals.grandTotal.toFixed(2),
-        paymentStatus,
-        paymentMethod,
-        String(payload.notes || '').trim(),
-      ]
-    );
+    const invoice = {
+      id: store.nextId(state, 'invoices'),
+      invoice_no: cleanInvoiceNo,
+      invoice_date: invoiceDateIso,
+      customer_id: customerId,
+      vehicle_id: vehicleId,
+      customer_name_snapshot: cleanName,
+      customer_mobile_snapshot: cleanPhone,
+      vehicle_reg_no: cleanVehNo,
+      vehicle_model: cleanModel,
+      subtotal: Number(totals.subtotal.toFixed(2)),
+      discount: Number(totals.appliedDiscount.toFixed(2)),
+      grand_total: Number(totals.grandTotal.toFixed(2)),
+      payment_status: paymentStatus,
+      payment_method: paymentMethod,
+      notes: String(payload.notes || '').trim(),
+      is_deleted: false,
+      deleted_at: null,
+      created_at: now,
+      updated_at: now,
+    };
 
-    const invoice = invInsert.rows[0];
+    state.invoices.push(invoice);
+
     const insertedItems = [];
-
     for (let i = 0; i < validation.activeItems.length; i += 1) {
       const item = validation.activeItems[i];
       const qty = roundCurrency(Number(item.qty) || 1);
@@ -179,40 +187,31 @@ export async function createInvoiceRecord(payload, actor = { userId: null, usern
       const amount = roundCurrency(qty * rate);
       const serviceId = item.serviceId ? Number(item.serviceId) : null;
 
-      const itemRes = await client.query(
-        `INSERT INTO invoice_items (invoice_id, service_id, line_no, particulars, quantity, rate, amount)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING *`,
-        [
-          invoice.id,
-          Number.isFinite(serviceId) ? serviceId : null,
-          i + 1,
-          String(item.desc).trim(),
-          qty.toFixed(2),
-          rate.toFixed(2),
-          amount.toFixed(2),
-        ]
-      );
-      insertedItems.push(itemRes.rows[0]);
+      const row = {
+        id: store.nextId(state, 'invoice_items'),
+        invoice_id: invoice.id,
+        service_id: Number.isFinite(serviceId) ? serviceId : null,
+        line_no: i + 1,
+        particulars: String(item.desc).trim(),
+        quantity: Number(qty.toFixed(2)),
+        rate: Number(rate.toFixed(2)),
+        amount: Number(amount.toFixed(2)),
+        created_at: now,
+      };
+      state.invoice_items.push(row);
+      insertedItems.push(row);
     }
 
-    // Advance next_invoice_number if used
-    const settingsRes = await client.query(
-      'SELECT invoice_prefix, next_invoice_number FROM workshop_settings WHERE id = 1'
-    );
-    if (settingsRes.rows[0]) {
-      const expected = formatInvoiceNumber(
-        settingsRes.rows[0].invoice_prefix,
-        settingsRes.rows[0].next_invoice_number
-      );
+    const ws = state.workshop_settings;
+    if (ws) {
+      const expected = formatInvoiceNumber(ws.invoice_prefix, ws.next_invoice_number);
       if (cleanInvoiceNo.toLowerCase() === expected.toLowerCase()) {
-        await client.query(
-          'UPDATE workshop_settings SET next_invoice_number = next_invoice_number + 1, updated_at = NOW() WHERE id = 1'
-        );
+        ws.next_invoice_number = Number(ws.next_invoice_number || 1001) + 1;
+        ws.updated_at = now;
       }
     }
 
-    await recordAuditLog(client, {
+    appendAuditLog(store, state, {
       actorUserId: actor.userId,
       actorUsername: actor.username || 'counter',
       action: 'CREATE_INVOICE',
@@ -230,9 +229,6 @@ export async function createInvoiceRecord(payload, actor = { userId: null, usern
   });
 }
 
-/**
- * Update an existing invoice transactionally from the admin dashboard.
- */
 export async function updateInvoiceRecord(invoiceId, payload, actor) {
   const id = Number(invoiceId);
   if (!Number.isFinite(id) || id <= 0) {
@@ -254,99 +250,71 @@ export async function updateInvoiceRecord(invoiceId, payload, actor) {
   }
 
   const totals = calculateInvoiceTotals(validation.activeItems, Number(payload.discount || 0));
+  const cleanInvoiceNo = String(payload.invoiceNo).trim();
 
-  return withTransaction(async (client) => {
-    const existing = await client.query('SELECT * FROM invoices WHERE id = $1 LIMIT 1', [id]);
-    if (!existing.rows[0]) {
-      throw createHttpError('Invoice not found.', 404);
-    }
+  const store = getStore();
+  return store.mutate(async (state) => {
+    const invoice = (state.invoices || []).find((i) => Number(i.id) === id);
+    if (!invoice) throw createHttpError('Invoice not found.', 404);
 
-    const cleanInvoiceNo = String(payload.invoiceNo).trim();
-    const dup = await client.query(
-      'SELECT id FROM invoices WHERE LOWER(invoice_no) = LOWER($1) AND id <> $2 LIMIT 1',
-      [cleanInvoiceNo, id]
+    const dup = (state.invoices || []).find(
+      (i) => Number(i.id) !== id && String(i.invoice_no || '').toLowerCase() === cleanInvoiceNo.toLowerCase()
     );
-    if (dup.rows[0]) {
+    if (dup) {
       throw createHttpError(`Another invoice already uses number "${cleanInvoiceNo}".`, 409);
     }
 
     const { customerId, vehicleId, cleanName, cleanPhone, cleanVehNo, cleanModel } =
-      await resolveCustomerAndVehicle(client, payload);
+      resolveCustomerAndVehicle(store, state, payload);
 
-    const paymentStatus = ['paid', 'pending', 'partial'].includes(payload.paymentStatus)
-      ? payload.paymentStatus
-      : existing.rows[0].payment_status;
-    const paymentMethod = ['cash', 'upi', 'card', 'other'].includes(payload.paymentMethod)
-      ? payload.paymentMethod
-      : existing.rows[0].payment_method;
+    const previousTotal = invoice.grand_total;
+    const now = new Date().toISOString();
 
-    const invDate = payload.billDate
+    invoice.invoice_no = cleanInvoiceNo;
+    invoice.invoice_date = payload.billDate
       ? new Date(`${payload.billDate}T12:00:00Z`).toISOString()
-      : existing.rows[0].invoice_date;
+      : invoice.invoice_date;
+    invoice.customer_id = customerId;
+    invoice.vehicle_id = vehicleId;
+    invoice.customer_name_snapshot = cleanName;
+    invoice.customer_mobile_snapshot = cleanPhone;
+    invoice.vehicle_reg_no = cleanVehNo;
+    invoice.vehicle_model = cleanModel;
+    invoice.subtotal = Number(totals.subtotal.toFixed(2));
+    invoice.discount = Number(totals.appliedDiscount.toFixed(2));
+    invoice.grand_total = Number(totals.grandTotal.toFixed(2));
+    invoice.payment_status = ['paid', 'pending', 'partial'].includes(payload.paymentStatus)
+      ? payload.paymentStatus
+      : invoice.payment_status;
+    invoice.payment_method = ['cash', 'upi', 'card', 'other'].includes(payload.paymentMethod)
+      ? payload.paymentMethod
+      : invoice.payment_method;
+    invoice.notes = String(payload.notes || '').trim();
+    invoice.updated_at = now;
 
-    const updatedInv = await client.query(
-      `UPDATE invoices SET
-        invoice_no = $1,
-        invoice_date = $2,
-        customer_id = $3,
-        vehicle_id = $4,
-        customer_name_snapshot = $5,
-        customer_mobile_snapshot = $6,
-        vehicle_reg_no = $7,
-        vehicle_model = $8,
-        subtotal = $9,
-        discount = $10,
-        grand_total = $11,
-        payment_status = $12,
-        payment_method = $13,
-        notes = $14,
-        updated_at = NOW()
-      WHERE id = $15
-      RETURNING *`,
-      [
-        cleanInvoiceNo,
-        invDate,
-        customerId,
-        vehicleId,
-        cleanName,
-        cleanPhone,
-        cleanVehNo,
-        cleanModel,
-        totals.subtotal.toFixed(2),
-        totals.appliedDiscount.toFixed(2),
-        totals.grandTotal.toFixed(2),
-        paymentStatus,
-        paymentMethod,
-        String(payload.notes || '').trim(),
-        id,
-      ]
-    );
-
-    await client.query('DELETE FROM invoice_items WHERE invoice_id = $1', [id]);
-    const items = [];
+    state.invoice_items = (state.invoice_items || []).filter((it) => Number(it.invoice_id) !== id);
+    const updatedItems = [];
     for (let i = 0; i < validation.activeItems.length; i += 1) {
       const item = validation.activeItems[i];
       const qty = roundCurrency(Number(item.qty) || 1);
       const rate = roundCurrency(Number(item.rate) || 0);
       const amount = roundCurrency(qty * rate);
-      const res = await client.query(
-        `INSERT INTO invoice_items (invoice_id, service_id, line_no, particulars, quantity, rate, amount)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING *`,
-        [
-          id,
-          item.serviceId ? Number(item.serviceId) : null,
-          i + 1,
-          String(item.desc).trim(),
-          qty.toFixed(2),
-          rate.toFixed(2),
-          amount.toFixed(2),
-        ]
-      );
-      items.push(res.rows[0]);
+      const row = {
+        id: store.nextId(state, 'invoice_items'),
+        invoice_id: id,
+        service_id: item.serviceId ? Number(item.serviceId) : null,
+        line_no: i + 1,
+        particulars: String(item.desc).trim(),
+        quantity: Number(qty.toFixed(2)),
+        rate: Number(rate.toFixed(2)),
+        amount: Number(amount.toFixed(2)),
+        created_at: now,
+      };
+      state.invoice_items.push(row);
+      updatedItems.push(row);
     }
 
-    await recordAuditLog(client, {
+    appendAuditLog(store, state, {
       actorUserId: actor.userId,
       actorUsername: actor.username,
       action: 'UPDATE_INVOICE',
@@ -354,69 +322,72 @@ export async function updateInvoiceRecord(invoiceId, payload, actor) {
       entityId: id,
       details: {
         invoice_no: cleanInvoiceNo,
-        previous_total: existing.rows[0].grand_total,
-        new_total: totals.grandTotal.toFixed(2),
+        previous_total: previousTotal,
+        new_total: invoice.grand_total,
       },
       ipAddress: actor.ipAddress || '',
     });
 
-    return { ...updatedInv.rows[0], items };
+    return { ...invoice, items: updatedItems };
   });
 }
 
 export async function softDeleteInvoiceRecord(invoiceId, actor) {
   const id = Number(invoiceId);
-  return withTransaction(async (client) => {
-    const res = await client.query(
-      'UPDATE invoices SET is_deleted = TRUE, deleted_at = NOW(), updated_at = NOW() WHERE id = $1 AND is_deleted = FALSE RETURNING *',
-      [id]
-    );
-    if (!res.rows[0]) {
-      throw createHttpError('Invoice not found or already deleted.', 404);
-    }
-    await recordAuditLog(client, {
+  const store = getStore();
+  return store.mutate(async (state) => {
+    const invoice = (state.invoices || []).find((i) => Number(i.id) === id && !i.is_deleted);
+    if (!invoice) throw createHttpError('Invoice not found or already deleted.', 404);
+    const now = new Date().toISOString();
+    invoice.is_deleted = true;
+    invoice.deleted_at = now;
+    invoice.updated_at = now;
+
+    appendAuditLog(store, state, {
       actorUserId: actor.userId,
       actorUsername: actor.username,
       action: 'DELETE_INVOICE',
       entityType: 'invoice',
       entityId: id,
-      details: { invoice_no: res.rows[0].invoice_no },
+      details: { invoice_no: invoice.invoice_no },
       ipAddress: actor.ipAddress || '',
     });
-    return res.rows[0];
+    return invoice;
   });
 }
 
 export async function restoreInvoiceRecord(invoiceId, actor) {
   const id = Number(invoiceId);
-  return withTransaction(async (client) => {
-    const res = await client.query(
-      'UPDATE invoices SET is_deleted = FALSE, deleted_at = NULL, updated_at = NOW() WHERE id = $1 AND is_deleted = TRUE RETURNING *',
-      [id]
-    );
-    if (!res.rows[0]) {
-      throw createHttpError('Deleted invoice not found.', 404);
-    }
-    await recordAuditLog(client, {
+  const store = getStore();
+  return store.mutate(async (state) => {
+    const invoice = (state.invoices || []).find((i) => Number(i.id) === id && i.is_deleted);
+    if (!invoice) throw createHttpError('Deleted invoice not found.', 404);
+    const now = new Date().toISOString();
+    invoice.is_deleted = false;
+    invoice.deleted_at = null;
+    invoice.updated_at = now;
+
+    appendAuditLog(store, state, {
       actorUserId: actor.userId,
       actorUsername: actor.username,
       action: 'RESTORE_INVOICE',
       entityType: 'invoice',
       entityId: id,
-      details: { invoice_no: res.rows[0].invoice_no },
+      details: { invoice_no: invoice.invoice_no },
       ipAddress: actor.ipAddress || '',
     });
-    return res.rows[0];
+    return invoice;
   });
 }
 
 export async function getInvoiceWithItems(invoiceId) {
   const id = Number(invoiceId);
-  const invRes = await query('SELECT * FROM invoices WHERE id = $1 LIMIT 1', [id]);
-  if (!invRes.rows[0]) return null;
-  const itemsRes = await query(
-    'SELECT * FROM invoice_items WHERE invoice_id = $1 ORDER BY line_no ASC, id ASC',
-    [id]
-  );
-  return { ...invRes.rows[0], items: itemsRes.rows };
+  const store = getStore();
+  const state = await store.readState();
+  const invoice = (state.invoices || []).find((i) => Number(i.id) === id);
+  if (!invoice) return null;
+  const items = (state.invoice_items || [])
+    .filter((it) => Number(it.invoice_id) === id)
+    .sort((a, b) => a.line_no - b.line_no || a.id - b.id);
+  return { ...invoice, items };
 }

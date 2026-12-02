@@ -1,6 +1,6 @@
 import { getClientIp, requireAdmin } from '../../../../../lib/server/auth.js';
-import { query, withTransaction } from '../../../../../lib/server/db.js';
-import { recordAuditLog } from '../../../../../lib/server/audit.js';
+import { appendAuditLog } from '../../../../../lib/server/audit.js';
+import { getStore } from '../../../../../lib/server/store.js';
 import { handleApiError, jsonError, jsonOk } from '../../../../../lib/server/http.js';
 import { normalizeVehicleReg } from '../../../../../utils/formatters.js';
 import { validateMobileNumber } from '../../../../../utils/validators.js';
@@ -14,23 +14,21 @@ export async function GET(request, context) {
     const { id } = await context.params;
     const custId = Number(id);
 
-    const [custRes, vehiclesRes, invoicesRes] = await Promise.all([
-      query('SELECT * FROM customers WHERE id = $1 AND is_deleted = FALSE LIMIT 1', [custId]),
-      query('SELECT * FROM vehicles WHERE customer_id = $1 AND is_deleted = FALSE ORDER BY id ASC', [custId]),
-      query(
-        `SELECT id, invoice_no, invoice_date, vehicle_reg_no, vehicle_model, subtotal, discount, grand_total, payment_status
-         FROM invoices WHERE customer_id = $1 AND is_deleted = FALSE ORDER BY invoice_date DESC`,
-        [custId]
-      ),
-    ]);
+    const store = getStore();
+    const state = await store.readState();
+    const customer = (state.customers || []).find(
+      (c) => Number(c.id) === custId && !c.is_deleted
+    );
+    if (!customer) return jsonError('Customer not found.', 404);
 
-    if (!custRes.rows[0]) return jsonError('Customer not found.', 404);
+    const vehicles = (state.vehicles || []).filter(
+      (v) => Number(v.customer_id) === custId && !v.is_deleted
+    );
+    const invoices = (state.invoices || [])
+      .filter((i) => Number(i.customer_id) === custId && !i.is_deleted)
+      .sort((a, b) => String(b.invoice_date).localeCompare(String(a.invoice_date)));
 
-    return jsonOk({
-      customer: custRes.rows[0],
-      vehicles: vehiclesRes.rows,
-      invoices: invoicesRes.rows,
-    });
+    return jsonOk({ customer, vehicles, invoices });
   } catch (err) {
     return handleApiError(err, 'Failed to fetch customer details.');
   }
@@ -54,32 +52,44 @@ export async function PUT(request, context) {
     const phoneCheck = validateMobileNumber(mobile, { required: false });
     if (!phoneCheck.valid) return jsonError(phoneCheck.error, 400);
 
-    const updated = await withTransaction(async (client) => {
-      const res = await client.query(
-        'UPDATE customers SET name = $1, mobile = $2, notes = $3, updated_at = NOW() WHERE id = $4 AND is_deleted = FALSE RETURNING *',
-        [name, phoneCheck.normalized || mobile, notes, custId]
+    const store = getStore();
+    const updated = await store.mutate(async (state) => {
+      const customer = (state.customers || []).find(
+        (c) => Number(c.id) === custId && !c.is_deleted
       );
-      if (!res.rows[0]) return null;
+      if (!customer) return null;
+
+      const now = new Date().toISOString();
+      customer.name = name;
+      customer.mobile = phoneCheck.normalized || mobile;
+      customer.notes = notes;
+      customer.updated_at = now;
 
       if (regNo) {
-        const existingVeh = await client.query(
-          'SELECT id FROM vehicles WHERE customer_id = $1 AND UPPER(reg_no) = UPPER($2) AND is_deleted = FALSE LIMIT 1',
-          [custId, regNo]
+        state.vehicles = state.vehicles || [];
+        const existingVeh = state.vehicles.find(
+          (v) =>
+            Number(v.customer_id) === custId &&
+            !v.is_deleted &&
+            String(v.reg_no || '').toUpperCase() === regNo.toUpperCase()
         );
-        if (!existingVeh.rows[0]) {
-          await client.query(
-            'INSERT INTO vehicles (customer_id, reg_no, model) VALUES ($1, $2, $3)',
-            [custId, regNo, model]
-          );
+        if (!existingVeh) {
+          state.vehicles.push({
+            id: store.nextId(state, 'vehicles'),
+            customer_id: custId,
+            reg_no: regNo,
+            model,
+            is_deleted: false,
+            created_at: now,
+            updated_at: now,
+          });
         } else if (model) {
-          await client.query(
-            'UPDATE vehicles SET model = $1, updated_at = NOW() WHERE id = $2',
-            [model, existingVeh.rows[0].id]
-          );
+          existingVeh.model = model;
+          existingVeh.updated_at = now;
         }
       }
 
-      await recordAuditLog(client, {
+      appendAuditLog(store, state, {
         actorUserId: auth.session.userId,
         actorUsername: auth.session.username,
         action: 'UPDATE_CUSTOMER',
@@ -89,7 +99,7 @@ export async function PUT(request, context) {
         ipAddress: getClientIp(request),
       });
 
-      return res.rows[0];
+      return customer;
     });
 
     if (!updated) return jsonError('Customer not found.', 404);
@@ -106,30 +116,36 @@ export async function DELETE(request, context) {
     const { id } = await context.params;
     const custId = Number(id);
 
-    const deleted = await withTransaction(async (client) => {
-      // Soft-delete preserves historical invoice snapshots & references safely
-      const res = await client.query(
-        'UPDATE customers SET is_deleted = TRUE, deleted_at = NOW(), updated_at = NOW() WHERE id = $1 AND is_deleted = FALSE RETURNING *',
-        [custId]
+    const store = getStore();
+    const deleted = await store.mutate(async (state) => {
+      const customer = (state.customers || []).find(
+        (c) => Number(c.id) === custId && !c.is_deleted
       );
-      if (!res.rows[0]) return null;
+      if (!customer) return null;
 
-      await client.query(
-        'UPDATE vehicles SET is_deleted = TRUE, updated_at = NOW() WHERE customer_id = $1',
-        [custId]
-      );
+      const now = new Date().toISOString();
+      customer.is_deleted = true;
+      customer.deleted_at = now;
+      customer.updated_at = now;
 
-      await recordAuditLog(client, {
+      for (const v of state.vehicles || []) {
+        if (Number(v.customer_id) === custId) {
+          v.is_deleted = true;
+          v.updated_at = now;
+        }
+      }
+
+      appendAuditLog(store, state, {
         actorUserId: auth.session.userId,
         actorUsername: auth.session.username,
         action: 'DELETE_CUSTOMER',
         entityType: 'customer',
         entityId: custId,
-        details: { name: res.rows[0].name },
+        details: { name: customer.name },
         ipAddress: getClientIp(request),
       });
 
-      return res.rows[0];
+      return customer;
     });
 
     if (!deleted) return jsonError('Customer not found.', 404);

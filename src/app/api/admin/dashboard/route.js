@@ -1,5 +1,5 @@
 import { requireAdmin } from '../../../../lib/server/auth.js';
-import { query } from '../../../../lib/server/db.js';
+import { getStorageMode, getStore } from '../../../../lib/server/store.js';
 import { handleApiError, jsonError, jsonOk } from '../../../../lib/server/http.js';
 
 export const dynamic = 'force-dynamic';
@@ -9,70 +9,54 @@ export async function GET(request) {
     const auth = await requireAdmin(request);
     if (!auth.ok) return jsonError(auth.error, auth.status);
 
-    const [
-      totalsRes,
-      todayRes,
-      monthRes,
-      customersRes,
-      servicesRes,
-      recentRes,
-      failedBackupRes,
-      lastBackupRes,
-    ] = await Promise.all([
-      query(
-        `SELECT COUNT(*)::int AS total_bills, COALESCE(SUM(grand_total), 0)::numeric(12,2) AS total_revenue
-         FROM invoices WHERE is_deleted = FALSE`
-      ),
-      query(
-        `SELECT COUNT(*)::int AS today_bills, COALESCE(SUM(grand_total), 0)::numeric(12,2) AS today_revenue
-         FROM invoices
-         WHERE is_deleted = FALSE AND invoice_date::date = CURRENT_DATE`
-      ),
-      query(
-        `SELECT COUNT(*)::int AS monthly_bills, COALESCE(SUM(grand_total), 0)::numeric(12,2) AS monthly_revenue
-         FROM invoices
-         WHERE is_deleted = FALSE AND DATE_TRUNC('month', invoice_date) = DATE_TRUNC('month', CURRENT_DATE)`
-      ),
-      query('SELECT COUNT(*)::int AS total_customers FROM customers WHERE is_deleted = FALSE'),
-      query('SELECT COUNT(*)::int AS total_services FROM services WHERE is_deleted = FALSE AND is_active = TRUE'),
-      query(
-        `SELECT id, invoice_no, invoice_date, customer_name_snapshot, customer_mobile_snapshot,
-                vehicle_reg_no, vehicle_model, subtotal, discount, grand_total, payment_status, payment_method
-         FROM invoices
-         WHERE is_deleted = FALSE
-         ORDER BY invoice_date DESC, id DESC
-         LIMIT 10`
-      ),
-      query(
-        `SELECT id, backup_type, error_message, created_at
-         FROM backup_logs
-         WHERE status = 'failed'
-         ORDER BY created_at DESC
-         LIMIT 3`
-      ),
-      query(
-        `SELECT id, backup_type, status, file_size_bytes, created_at
-         FROM backup_logs
-         WHERE status = 'completed' AND backup_type IN ('manual', 'scheduled')
-         ORDER BY created_at DESC
-         LIMIT 1`
-      ),
-    ]);
+    const store = getStore();
+    const state = await store.readState();
+
+    const now = new Date();
+    const todayStr = now.toISOString().slice(0, 10);
+    const monthPrefix = now.toISOString().slice(0, 7);
+
+    const activeInvoices = (state.invoices || [])
+      .filter((i) => !i.is_deleted)
+      .sort((a, b) => String(b.invoice_date).localeCompare(String(a.invoice_date)) || b.id - a.id);
+
+    const todayInvoices = activeInvoices.filter(
+      (i) => String(i.invoice_date || '').slice(0, 10) === todayStr
+    );
+    const monthlyInvoices = activeInvoices.filter(
+      (i) => String(i.invoice_date || '').slice(0, 7) === monthPrefix
+    );
+
+    const sumTotal = (arr) =>
+      arr.reduce((acc, inv) => acc + (Number(inv.grand_total) || 0), 0);
+
+    const totalCustomers = (state.customers || []).filter((c) => !c.is_deleted).length;
+    const totalServices = (state.services || []).filter((s) => !s.is_deleted && s.is_active).length;
+
+    const backupsSorted = [...(state.backup_logs || [])].sort((a, b) =>
+      String(b.created_at).localeCompare(String(a.created_at))
+    );
+    const failedBackups = backupsSorted.filter((b) => b.status === 'failed').slice(0, 3);
+    const lastBackup =
+      backupsSorted.find(
+        (b) => b.status === 'completed' && (b.backup_type === 'manual' || b.backup_type === 'scheduled')
+      ) || null;
 
     return jsonOk({
+      storageMode: getStorageMode(),
       stats: {
-        totalBills: totalsRes.rows[0].total_bills,
-        totalRevenue: Number(totalsRes.rows[0].total_revenue),
-        todayBills: todayRes.rows[0].today_bills,
-        todayRevenue: Number(todayRes.rows[0].today_revenue),
-        monthlyBills: monthRes.rows[0].monthly_bills,
-        monthlyRevenue: Number(monthRes.rows[0].monthly_revenue),
-        totalCustomers: customersRes.rows[0].total_customers,
-        totalServices: servicesRes.rows[0].total_services,
+        totalBills: activeInvoices.length,
+        totalRevenue: sumTotal(activeInvoices),
+        todayBills: todayInvoices.length,
+        todayRevenue: sumTotal(todayInvoices),
+        monthlyBills: monthlyInvoices.length,
+        monthlyRevenue: sumTotal(monthlyInvoices),
+        totalCustomers,
+        totalServices,
       },
-      recentInvoices: recentRes.rows,
-      failedBackups: failedBackupRes.rows,
-      lastBackup: lastBackupRes.rows[0] || null,
+      recentInvoices: activeInvoices.slice(0, 10),
+      failedBackups,
+      lastBackup,
     });
   } catch (err) {
     return handleApiError(err, 'Failed to load dashboard metrics.');

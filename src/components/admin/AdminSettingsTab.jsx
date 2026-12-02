@@ -65,7 +65,7 @@ export function AdminSettingsTab({ onNotify }) {
         onNotify(data.error || 'Failed to update settings.', 'error');
         return;
       }
-      onNotify('Workshop settings saved to PostgreSQL!', 'success');
+      onNotify('Workshop settings saved!', 'success');
     } finally {
       setSaving(false);
     }

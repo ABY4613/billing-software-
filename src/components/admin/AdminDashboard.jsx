@@ -127,6 +127,13 @@ export function AdminDashboard({ user, initialTab = 'overview', onLogout }) {
               </h1>
               <p className="text-xs text-slate-400">
                 Signed in as <strong className="text-slate-200">{user.username}</strong> ({user.role})
+                {dashboardData?.storageMode && (
+                  <span className="ml-2 px-2 py-0.5 rounded-full bg-slate-800 text-amber-300 font-bold text-[10px] uppercase">
+                    {dashboardData.storageMode === 'firebase'
+                      ? 'Firebase Firestore'
+                      : 'Local PC Storage'}
+                  </span>
+                )}
               </p>
             </div>
 

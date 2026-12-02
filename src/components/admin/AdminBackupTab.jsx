@@ -51,7 +51,7 @@ export function AdminBackupTab({ onNotify }) {
         onNotify(data.error || 'Backup failed.', 'error');
         return;
       }
-      onNotify('Full PostgreSQL backup created successfully.', 'success');
+      onNotify('Full database backup created successfully.', 'success');
       fetchBackupData();
     } finally {
       setCreating(false);
@@ -145,7 +145,7 @@ export function AdminBackupTab({ onNotify }) {
                 Database Backups &amp; Exports
               </h3>
               <p className="text-xs text-slate-400 mt-1">
-                Scheduled daily backups run automatically via Vercel Cron (<code className="text-slate-300">0 2 * * *</code> UTC) and manual snapshots can be created anytime.
+                Scheduled daily backups run automatically via Vercel Cron (<code className="text-slate-300">0 2 * * *</code> UTC) on Vercel Free Hobby tier, and manual snapshots can be created anytime.
               </p>
             </div>
           </div>

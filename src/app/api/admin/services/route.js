@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getClientIp, requireAdmin } from '../../../../lib/server/auth.js';
-import { query } from '../../../../lib/server/db.js';
-import { recordAuditLog } from '../../../../lib/server/audit.js';
+import { appendAuditLog } from '../../../../lib/server/audit.js';
+import { getStore } from '../../../../lib/server/store.js';
 import { buildCsv, handleApiError, jsonError, jsonOk } from '../../../../lib/server/http.js';
 
 export const dynamic = 'force-dynamic';
@@ -12,38 +12,33 @@ export async function GET(request) {
     if (!auth.ok) return jsonError(auth.error, auth.status);
 
     const { searchParams } = new URL(request.url);
-    const q = (searchParams.get('q') || '').trim();
+    const q = (searchParams.get('q') || '').trim().toLowerCase();
     const categoryId = searchParams.get('categoryId');
     const format = searchParams.get('format') || 'json';
 
-    const where = ['s.is_deleted = FALSE'];
-    const params = [];
+    const store = getStore();
+    const state = await store.readState();
+    const categories = [...(state.service_categories || [])].sort(
+      (a, b) => (a.sort_order || 0) - (b.sort_order || 0) || a.id - b.id
+    );
+    const catMap = new Map(categories.map((c) => [Number(c.id), c.name]));
 
-    if (q) {
-      params.push(`%${q}%`);
-      where.push(`s.name ILIKE $${params.length}`);
-    }
-    if (categoryId && categoryId !== 'all') {
-      params.push(Number(categoryId));
-      where.push(`s.category_id = $${params.length}`);
-    }
-
-    const [servicesRes, categoriesRes] = await Promise.all([
-      query(
-        `SELECT s.*, c.name AS category_name
-         FROM services s
-         LEFT JOIN service_categories c ON c.id = s.category_id
-         WHERE ${where.join(' AND ')}
-         ORDER BY s.sort_order ASC, s.id ASC`,
-        params
-      ),
-      query('SELECT * FROM service_categories ORDER BY sort_order ASC, id ASC'),
-    ]);
+    const services = (state.services || [])
+      .filter((s) => !s.is_deleted)
+      .filter((s) => (!q ? true : String(s.name || '').toLowerCase().includes(q)))
+      .filter((s) =>
+        !categoryId || categoryId === 'all' ? true : Number(s.category_id) === Number(categoryId)
+      )
+      .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0) || a.id - b.id)
+      .map((s) => ({
+        ...s,
+        category_name: catMap.get(Number(s.category_id)) || '',
+      }));
 
     if (format === 'csv') {
       const csv = buildCsv(
         ['ID', 'Service Name', 'Category', 'Default Price', 'Active', 'Sort Order'],
-        servicesRes.rows.map((r) => [
+        services.map((r) => [
           r.id,
           r.name,
           r.category_name || '',
@@ -61,10 +56,7 @@ export async function GET(request) {
       });
     }
 
-    return jsonOk({
-      services: servicesRes.rows,
-      categories: categoriesRes.rows,
-    });
+    return jsonOk({ services, categories });
   } catch (err) {
     return handleApiError(err, 'Failed to fetch services.');
   }
@@ -87,24 +79,37 @@ export async function POST(request) {
       return jsonError('Default price must be 0 or greater.', 400);
     }
 
-    const res = await query(
-      `INSERT INTO services (category_id, name, default_price, is_active, sort_order)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING *`,
-      [categoryId, name, defaultPrice.toFixed(2), isActive, sortOrder]
-    );
+    const store = getStore();
+    const created = await store.mutate(async (state) => {
+      const now = new Date().toISOString();
+      state.services = state.services || [];
+      const svc = {
+        id: store.nextId(state, 'services'),
+        category_id: categoryId,
+        name,
+        default_price: Number(defaultPrice.toFixed(2)),
+        is_active: isActive,
+        is_deleted: false,
+        sort_order: sortOrder,
+        created_at: now,
+        updated_at: now,
+      };
+      state.services.push(svc);
 
-    await recordAuditLog(null, {
-      actorUserId: auth.session.userId,
-      actorUsername: auth.session.username,
-      action: 'CREATE_SERVICE',
-      entityType: 'service',
-      entityId: res.rows[0].id,
-      details: { name, default_price: defaultPrice.toFixed(2) },
-      ipAddress: getClientIp(request),
+      appendAuditLog(store, state, {
+        actorUserId: auth.session.userId,
+        actorUsername: auth.session.username,
+        action: 'CREATE_SERVICE',
+        entityType: 'service',
+        entityId: svc.id,
+        details: { name, default_price: svc.default_price },
+        ipAddress: getClientIp(request),
+      });
+
+      return svc;
     });
 
-    return jsonOk({ service: res.rows[0] }, 201);
+    return jsonOk({ service: created }, 201);
   } catch (err) {
     return handleApiError(err, 'Failed to create service.');
   }

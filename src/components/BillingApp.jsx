@@ -346,7 +346,7 @@ export function BillingApp() {
 
         setSavedInvoiceId(data.invoice.id);
         notifyStatus(
-          `Saved Bill ${data.invoice.invoice_no} to PostgreSQL — ₹${formatINR(data.invoice.grand_total)}`,
+          `Saved Bill ${data.invoice.invoice_no} — ₹${formatINR(data.invoice.grand_total)}`,
           'success'
         );
         if (shouldPrint) {
@@ -573,8 +573,11 @@ export function BillingApp() {
           <div className="no-print mb-4 rounded-2xl bg-amber-500/15 border border-amber-500/40 px-4 py-3 text-xs sm:text-sm text-amber-200 flex items-center gap-2.5">
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
             <span>
-              <strong>Database Not Configured:</strong> Set <code className="font-mono">DATABASE_URL</code>,{' '}
-              <code className="font-mono">AUTH_SECRET</code>, and admin credentials in environment variables to persist bills in PostgreSQL.
+              <strong>Firebase Not Configured on Vercel:</strong> Add{' '}
+              <code className="font-mono">FIREBASE_PROJECT_ID</code>,{' '}
+              <code className="font-mono">FIREBASE_CLIENT_EMAIL</code>,{' '}
+              <code className="font-mono">FIREBASE_PRIVATE_KEY</code>, and{' '}
+              <code className="font-mono">AUTH_SECRET</code> in Vercel Environment Variables to persist bills in Cloud Firestore.
             </span>
           </div>
         )}

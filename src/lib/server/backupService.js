@@ -1,5 +1,5 @@
-import { query, withTransaction } from './db.js';
-import { recordAuditLog } from './audit.js';
+import { appendAuditLog } from './audit.js';
+import { getStore } from './store.js';
 
 const REQUIRED_BACKUP_TABLES = [
   'customers',
@@ -12,76 +12,120 @@ const REQUIRED_BACKUP_TABLES = [
 ];
 
 export async function createDatabaseBackup({ backupType = 'manual', createdBy = 'admin', ipAddress = '' }) {
+  const store = getStore();
   try {
-    const [customers, vehicles, serviceCategories, services, invoices, invoiceItems, workshopSettings] =
-      await Promise.all([
-        query('SELECT * FROM customers ORDER BY id ASC'),
-        query('SELECT * FROM vehicles ORDER BY id ASC'),
-        query('SELECT * FROM service_categories ORDER BY id ASC'),
-        query('SELECT * FROM services ORDER BY id ASC'),
-        query('SELECT * FROM invoices ORDER BY id ASC'),
-        query('SELECT * FROM invoice_items ORDER BY id ASC'),
-        query('SELECT * FROM workshop_settings ORDER BY id ASC'),
-      ]);
+    const state = await store.readState();
+    const workshopSettingsArr = state.workshop_settings
+      ? Array.isArray(state.workshop_settings)
+        ? state.workshop_settings
+        : [state.workshop_settings]
+      : [];
 
     const snapshot = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       app: 'HONDA TECH Workshop Billing System',
       createdAt: new Date().toISOString(),
       backupType,
       tables: {
-        customers: customers.rows,
-        vehicles: vehicles.rows,
-        service_categories: serviceCategories.rows,
-        services: services.rows,
-        invoices: invoices.rows,
-        invoice_items: invoiceItems.rows,
-        workshop_settings: workshopSettings.rows,
+        customers: [...(state.customers || [])].sort((a, b) => a.id - b.id),
+        vehicles: [...(state.vehicles || [])].sort((a, b) => a.id - b.id),
+        service_categories: [...(state.service_categories || [])].sort((a, b) => a.id - b.id),
+        services: [...(state.services || [])].sort((a, b) => a.id - b.id),
+        invoices: [...(state.invoices || [])].sort((a, b) => a.id - b.id),
+        invoice_items: [...(state.invoice_items || [])].sort((a, b) => a.id - b.id),
+        workshop_settings: workshopSettingsArr,
       },
     };
 
     const recordCounts = {
-      customers: customers.rows.length,
-      vehicles: vehicles.rows.length,
-      service_categories: serviceCategories.rows.length,
-      services: services.rows.length,
-      invoices: invoices.rows.length,
-      invoice_items: invoiceItems.rows.length,
-      workshop_settings: workshopSettings.rows.length,
+      customers: snapshot.tables.customers.length,
+      vehicles: snapshot.tables.vehicles.length,
+      service_categories: snapshot.tables.service_categories.length,
+      services: snapshot.tables.services.length,
+      invoices: snapshot.tables.invoices.length,
+      invoice_items: snapshot.tables.invoice_items.length,
+      workshop_settings: snapshot.tables.workshop_settings.length,
     };
 
     const serialized = JSON.stringify(snapshot);
     const fileSizeBytes = Buffer.byteLength(serialized, 'utf8');
+    const usesChunks = typeof store.saveBackupChunks === 'function';
 
-    const logRes = await query(
-      `INSERT INTO backup_logs (backup_type, status, record_counts, payload, file_size_bytes, created_by)
-       VALUES ($1, 'completed', $2::jsonb, $3::jsonb, $4, $5)
-       RETURNING id, backup_type, status, record_counts, file_size_bytes, created_by, created_at`,
-      [backupType, JSON.stringify(recordCounts), serialized, fileSizeBytes, createdBy]
-    );
+    const log = await store.mutate(async (draft) => {
+      draft.backup_logs = draft.backup_logs || [];
+      const id = store.nextId(draft, 'backup_logs');
+      const entry = {
+        id,
+        backup_type: backupType,
+        status: 'completed',
+        record_counts: recordCounts,
+        file_size_bytes: fileSizeBytes,
+        error_message: '',
+        created_by: createdBy,
+        created_at: new Date().toISOString(),
+        ...(usesChunks ? { chunked: true } : { payload: snapshot }),
+      };
+      draft.backup_logs.push(entry);
 
-    await recordAuditLog(null, {
-      actorUsername: createdBy,
-      action: 'CREATE_BACKUP',
-      entityType: 'backup',
-      entityId: logRes.rows[0].id,
-      details: { backup_type: backupType, record_counts: recordCounts, file_size_bytes: fileSizeBytes },
-      ipAddress,
+      appendAuditLog(store, draft, {
+        actorUsername: createdBy,
+        action: 'CREATE_BACKUP',
+        entityType: 'backup',
+        entityId: id,
+        details: { backup_type: backupType, record_counts: recordCounts, file_size_bytes: fileSizeBytes },
+        ipAddress,
+      });
+
+      const { payload: _omit, ...metaOnly } = entry;
+      return metaOnly;
     });
 
-    return { log: logRes.rows[0], snapshot };
+    if (usesChunks) {
+      await store.saveBackupChunks(log.id, serialized);
+    }
+
+    return { log, snapshot };
   } catch (err) {
     try {
-      await query(
-        `INSERT INTO backup_logs (backup_type, status, error_message, created_by)
-         VALUES ($1, 'failed', $2, $3)`,
-        [backupType, err?.message || 'Unknown backup error', createdBy]
-      );
+      await store.mutate(async (draft) => {
+        draft.backup_logs = draft.backup_logs || [];
+        const id = store.nextId(draft, 'backup_logs');
+        draft.backup_logs.push({
+          id,
+          backup_type: backupType,
+          status: 'failed',
+          record_counts: {},
+          file_size_bytes: 0,
+          error_message: err?.message || 'Unknown backup error',
+          created_by: createdBy,
+          created_at: new Date().toISOString(),
+        });
+      });
     } catch {
-      // ignore secondary log failure
+      // ignore secondary log write errors
     }
     throw err;
   }
+}
+
+export async function getBackupSnapshotById(backupId) {
+  const id = Number(backupId);
+  const store = getStore();
+  const state = await store.readState();
+  const entry = (state.backup_logs || []).find((b) => Number(b.id) === id);
+  if (!entry) return null;
+
+  if (entry.payload) {
+    return { entry, snapshot: entry.payload };
+  }
+
+  if (entry.chunked && typeof store.loadBackupChunks === 'function') {
+    const jsonText = await store.loadBackupChunks(id);
+    if (jsonText) {
+      return { entry, snapshot: JSON.parse(jsonText) };
+    }
+  }
+  return null;
 }
 
 export function validateBackupPayload(raw) {
@@ -100,18 +144,19 @@ export function validateBackupPayload(raw) {
   return tables;
 }
 
-async function syncSerialSequence(client, tableName) {
-  await client.query(
-    `SELECT setval(pg_get_serial_sequence($1, 'id'), COALESCE((SELECT MAX(id) FROM ${tableName}), 1), true)`,
-    [tableName]
-  );
+function mergeByKey(existingArr, incomingArr, keyFn) {
+  const existingKeys = new Set(existingArr.map(keyFn));
+  const merged = [...existingArr];
+  for (const item of incomingArr) {
+    const k = keyFn(item);
+    if (!existingKeys.has(k)) {
+      existingKeys.add(k);
+      merged.push(item);
+    }
+  }
+  return merged;
 }
 
-/**
- * Restore validated backup into PostgreSQL inside a single ACID transaction.
- * mode: 'replace' (clears business tables and restores exact snapshot)
- *       or 'merge' (inserts missing IDs/records without deleting existing ones)
- */
 export async function restoreDatabaseBackup(
   rawPayload,
   { mode = 'merge', confirmOverwrite = false, actorUserId = null, actorUsername = 'admin', ipAddress = '' }
@@ -124,161 +169,38 @@ export async function restoreDatabaseBackup(
     throw err;
   }
 
-  return withTransaction(async (client) => {
+  const store = getStore();
+  return store.mutate(async (state) => {
     if (mode === 'replace') {
-      await client.query(
-        'TRUNCATE TABLE invoice_items, invoices, vehicles, customers, services, service_categories RESTART IDENTITY CASCADE'
+      state.customers = [...tables.customers];
+      state.vehicles = [...tables.vehicles];
+      state.service_categories = [...tables.service_categories];
+      state.services = [...tables.services];
+      state.invoices = [...tables.invoices];
+      state.invoice_items = [...tables.invoice_items];
+      if (tables.workshop_settings[0]) {
+        state.workshop_settings = { ...tables.workshop_settings[0], id: 1 };
+      }
+    } else {
+      state.service_categories = mergeByKey(
+        state.service_categories || [],
+        tables.service_categories,
+        (x) => String(x.id)
       );
-    }
-
-    for (const cat of tables.service_categories) {
-      await client.query(
-        `INSERT INTO service_categories (id, name, sort_order, is_active, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, COALESCE($5, NOW()), COALESCE($6, NOW()))
-         ON CONFLICT (id) DO NOTHING`,
-        [cat.id, cat.name, cat.sort_order ?? 0, cat.is_active ?? true, cat.created_at, cat.updated_at]
+      state.services = mergeByKey(state.services || [], tables.services, (x) => String(x.id));
+      state.customers = mergeByKey(state.customers || [], tables.customers, (x) => String(x.id));
+      state.vehicles = mergeByKey(state.vehicles || [], tables.vehicles, (x) => String(x.id));
+      state.invoices = mergeByKey(
+        state.invoices || [],
+        tables.invoices,
+        (x) => String(x.invoice_no || x.id).toLowerCase()
       );
-    }
-
-    for (const svc of tables.services) {
-      await client.query(
-        `INSERT INTO services (id, category_id, name, default_price, is_active, is_deleted, sort_order, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, NOW()), COALESCE($9, NOW()))
-         ON CONFLICT (id) DO NOTHING`,
-        [
-          svc.id,
-          svc.category_id ?? null,
-          svc.name,
-          svc.default_price ?? 0,
-          svc.is_active ?? true,
-          svc.is_deleted ?? false,
-          svc.sort_order ?? 0,
-          svc.created_at,
-          svc.updated_at,
-        ]
+      const validInvoiceIds = new Set(state.invoices.map((i) => Number(i.id)));
+      state.invoice_items = mergeByKey(
+        state.invoice_items || [],
+        tables.invoice_items.filter((it) => validInvoiceIds.has(Number(it.invoice_id))),
+        (x) => String(x.id)
       );
-    }
-
-    for (const cust of tables.customers) {
-      await client.query(
-        `INSERT INTO customers (id, name, mobile, notes, is_deleted, deleted_at, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, NOW()), COALESCE($8, NOW()))
-         ON CONFLICT (id) DO NOTHING`,
-        [
-          cust.id,
-          cust.name,
-          cust.mobile || '',
-          cust.notes || '',
-          cust.is_deleted ?? false,
-          cust.deleted_at || null,
-          cust.created_at,
-          cust.updated_at,
-        ]
-      );
-    }
-
-    for (const veh of tables.vehicles) {
-      await client.query(
-        `INSERT INTO vehicles (id, customer_id, reg_no, model, is_deleted, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, COALESCE($6, NOW()), COALESCE($7, NOW()))
-         ON CONFLICT (id) DO NOTHING`,
-        [
-          veh.id,
-          veh.customer_id ?? null,
-          veh.reg_no,
-          veh.model || '',
-          veh.is_deleted ?? false,
-          veh.created_at,
-          veh.updated_at,
-        ]
-      );
-    }
-
-    for (const inv of tables.invoices) {
-      await client.query(
-        `INSERT INTO invoices (
-           id, invoice_no, invoice_date, customer_id, vehicle_id,
-           customer_name_snapshot, customer_mobile_snapshot, vehicle_reg_no, vehicle_model,
-           subtotal, discount, grand_total, payment_status, payment_method, notes,
-           is_deleted, deleted_at, created_at, updated_at
-         ) VALUES (
-           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,COALESCE($18,NOW()),COALESCE($19,NOW())
-         )
-         ON CONFLICT (invoice_no) DO NOTHING`,
-        [
-          inv.id,
-          inv.invoice_no,
-          inv.invoice_date,
-          inv.customer_id ?? null,
-          inv.vehicle_id ?? null,
-          inv.customer_name_snapshot,
-          inv.customer_mobile_snapshot || '',
-          inv.vehicle_reg_no || '',
-          inv.vehicle_model || '',
-          inv.subtotal ?? 0,
-          inv.discount ?? 0,
-          inv.grand_total ?? 0,
-          inv.payment_status || 'paid',
-          inv.payment_method || 'cash',
-          inv.notes || '',
-          inv.is_deleted ?? false,
-          inv.deleted_at || null,
-          inv.created_at,
-          inv.updated_at,
-        ]
-      );
-    }
-
-    for (const item of tables.invoice_items) {
-      const invExists = await client.query('SELECT 1 FROM invoices WHERE id = $1 LIMIT 1', [
-        item.invoice_id,
-      ]);
-      if (!invExists.rows[0]) continue;
-      await client.query(
-        `INSERT INTO invoice_items (id, invoice_id, service_id, line_no, particulars, quantity, rate, amount, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,COALESCE($9,NOW()))
-         ON CONFLICT (id) DO NOTHING`,
-        [
-          item.id,
-          item.invoice_id,
-          item.service_id ?? null,
-          item.line_no ?? 1,
-          item.particulars,
-          item.quantity ?? 1,
-          item.rate ?? 0,
-          item.amount ?? 0,
-          item.created_at,
-        ]
-      );
-    }
-
-    if (tables.workshop_settings[0] && mode === 'replace') {
-      const ws = tables.workshop_settings[0];
-      await client.query(
-        `UPDATE workshop_settings SET
-          shop_name = $1, shop_subtitle = $2, badge_text = $3, address = $4,
-          phone = $5, logo_data = $6, invoice_prefix = $7, next_invoice_number = $8,
-          default_discount = $9, tax_enabled = $10, tax_rate = $11, updated_at = NOW()
-         WHERE id = 1`,
-        [
-          ws.shop_name,
-          ws.shop_subtitle,
-          ws.badge_text,
-          ws.address,
-          ws.phone,
-          ws.logo_data || '',
-          ws.invoice_prefix || 'HT-',
-          ws.next_invoice_number ?? 1001,
-          ws.default_discount ?? 0,
-          ws.tax_enabled ?? false,
-          ws.tax_rate ?? 0,
-        ]
-      );
-    }
-
-    // Re-sync sequences after explicit ID inserts
-    for (const tbl of ['service_categories', 'services', 'customers', 'vehicles', 'invoices', 'invoice_items']) {
-      await syncSerialSequence(client, tbl);
     }
 
     const restoredCounts = {
@@ -289,13 +211,20 @@ export async function restoreDatabaseBackup(
       invoice_items: tables.invoice_items.length,
     };
 
-    await client.query(
-      `INSERT INTO backup_logs (backup_type, status, record_counts, created_by)
-       VALUES ('restore', 'completed', $1::jsonb, $2)`,
-      [JSON.stringify({ mode, ...restoredCounts }), actorUsername]
-    );
+    state.backup_logs = state.backup_logs || [];
+    const logId = store.nextId(state, 'backup_logs');
+    state.backup_logs.push({
+      id: logId,
+      backup_type: 'restore',
+      status: 'completed',
+      record_counts: { mode, ...restoredCounts },
+      file_size_bytes: 0,
+      error_message: '',
+      created_by: actorUsername,
+      created_at: new Date().toISOString(),
+    });
 
-    await recordAuditLog(client, {
+    appendAuditLog(store, state, {
       actorUserId,
       actorUsername,
       action: 'RESTORE_BACKUP',
