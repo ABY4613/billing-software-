@@ -8,7 +8,11 @@ import { InvoiceCard } from './InvoiceCard.jsx';
 import { QuickAddServices } from './QuickAddServices.jsx';
 import { ReceiptPrintView } from './ReceiptPrintView.jsx';
 import { VoiceControlBar } from './VoiceControlBar.jsx';
-import { bootstrapBillingData, saveCounterBill } from '../lib/dataService.js';
+import {
+  bootstrapBillingData,
+  saveCounterBill,
+  saveLocalBillFallback,
+} from '../lib/dataService.js';
 import { DEFAULT_SERVICES, DEFAULT_WORKSHOP_SETTINGS } from '../constants/defaults.js';
 import { useSpeechInput } from '../hooks/useSpeechInput.js';
 import {
@@ -253,18 +257,55 @@ export function BillingApp() {
   }, [resetToNewBill]);
 
   const saveBillToBackend = useCallback(
-    async ({ shouldPrint = false, overrideInvoiceNo = null } = {}) => {
+    async ({ shouldPrint = false, overrideInvoiceNo = null, walkInFallback = false } = {}) => {
       const targetInvoiceNo = overrideInvoiceNo || invoiceNo;
+      const effectiveCustName =
+        walkInFallback && !customer.custName.trim() ? 'Walk-in Customer' : customer.custName;
+
       const validation = validateBillForSave({
         invoiceNo: targetInvoiceNo,
         billDate,
-        custName: customer.custName,
+        custName: effectiveCustName,
         custPhone: customer.custPhone,
         vehNo: customer.vehNo,
         items,
       });
 
       if (!validation.isValid) {
+        if (
+          shouldPrint &&
+          !walkInFallback &&
+          validation.errors.custName &&
+          Object.keys(validation.errors).length === 1
+        ) {
+          setConfirmState({
+            open: true,
+            variant: 'new-bill',
+            title: 'Customer Name Not Entered',
+            message: 'Print this invoice as "Walk-in Customer", or cancel to type the customer name?',
+            actions: [
+              {
+                label: 'Save & Print (Walk-in)',
+                style: 'primary',
+                onClick: () => {
+                  setConfirmState((s) => ({ ...s, open: false }));
+                  setCustomer((prev) => ({ ...prev, custName: 'Walk-in Customer' }));
+                  saveBillToBackend({ shouldPrint: true, overrideInvoiceNo, walkInFallback: true });
+                },
+              },
+              {
+                label: 'Print Only',
+                style: 'emerald',
+                onClick: () => {
+                  setConfirmState((s) => ({ ...s, open: false }));
+                  triggerPrint();
+                },
+              },
+            ],
+          });
+          return;
+        }
+
         setErrors(validation.errors);
         const firstErr = Object.values(validation.errors)[0];
         notifyStatus(firstErr || 'Please check highlighted fields.', 'error');
@@ -276,32 +317,53 @@ export function BillingApp() {
       // Already saved unchanged bill: reprint cleanly without creating duplicate DB row
       if (savedInvoiceId && !overrideInvoiceNo) {
         if (shouldPrint) triggerPrint();
-        else notifyStatus(`Bill ${targetInvoiceNo} is already saved in database.`, 'success');
+        else notifyStatus(`Bill ${targetInvoiceNo} is already saved.`, 'success');
         return;
       }
 
+      const payload = {
+        invoiceNo: targetInvoiceNo,
+        billDate,
+        custName: effectiveCustName,
+        custPhone: customer.custPhone,
+        vehNo: customer.vehNo,
+        vehModel: customer.vehModel,
+        paymentMethod,
+        discount: Number(discount || 0),
+        items: validation.activeItems.map((i) => ({
+          serviceId: i.serviceId || '',
+          desc: i.desc,
+          qty: Number(i.qty) || 1,
+          rate: Number(i.rate) || 0,
+        })),
+      };
+
       setIsSaving(true);
       try {
-        const savedInvoice = await saveCounterBill({
-          invoiceNo: targetInvoiceNo,
-          billDate,
-          custName: customer.custName,
-          custPhone: customer.custPhone,
-          vehNo: customer.vehNo,
-          vehModel: customer.vehModel,
-          paymentMethod,
-          discount: Number(discount || 0),
-          items: validation.activeItems.map((i) => ({
-            serviceId: i.serviceId || '',
-            desc: i.desc,
-            qty: Number(i.qty) || 1,
-            rate: Number(i.rate) || 0,
-          })),
-        });
+        let savedInvoice;
+        let savedLocally = false;
+
+        if (dbConfigured) {
+          try {
+            savedInvoice = await saveCounterBill(payload);
+          } catch (cloudErr) {
+            if (cloudErr?.code === 'DUPLICATE_INVOICE_NO') {
+              throw cloudErr;
+            }
+            // Fall back to local persistence so Save & Print never fail when Firestore is disabled/offline
+            savedInvoice = saveLocalBillFallback(payload, settings.invoicePrefix);
+            savedLocally = true;
+          }
+        } else {
+          savedInvoice = saveLocalBillFallback(payload, settings.invoicePrefix);
+          savedLocally = true;
+        }
 
         setSavedInvoiceId(savedInvoice.id);
         notifyStatus(
-          `Saved Bill ${savedInvoice.invoice_no} — ₹${formatINR(savedInvoice.grand_total)}`,
+          savedLocally
+            ? `Saved Bill ${savedInvoice.invoice_no} locally (₹${formatINR(savedInvoice.grand_total)}). Enable Firestore for cloud sync.`
+            : `Saved Bill ${savedInvoice.invoice_no} to Firestore — ₹${formatINR(savedInvoice.grand_total)}`,
           'success'
         );
         if (shouldPrint) {
@@ -313,7 +375,7 @@ export function BillingApp() {
             open: true,
             variant: 'warning',
             title: `Bill ${targetInvoiceNo} Already Exists`,
-            message: `Invoice ${targetInvoiceNo} is already saved in Firestore. Save using the next available number (${err.suggestedInvoiceNo})?`,
+            message: `Invoice ${targetInvoiceNo} is already saved. Save using the next available number (${err.suggestedInvoiceNo})?`,
             actions: [
               {
                 label: `Save as ${err.suggestedInvoiceNo}`,
@@ -321,7 +383,11 @@ export function BillingApp() {
                 onClick: () => {
                   setConfirmState((s) => ({ ...s, open: false }));
                   setInvoiceNo(err.suggestedInvoiceNo);
-                  saveBillToBackend({ shouldPrint, overrideInvoiceNo: err.suggestedInvoiceNo });
+                  saveBillToBackend({
+                    shouldPrint,
+                    overrideInvoiceNo: err.suggestedInvoiceNo,
+                    walkInFallback,
+                  });
                 },
               },
               ...(shouldPrint
@@ -340,7 +406,7 @@ export function BillingApp() {
           });
           return;
         }
-        notifyStatus(err?.message || 'Could not save bill to Firebase Firestore.', 'error');
+        notifyStatus(err?.message || 'Could not save bill.', 'error');
       } finally {
         setIsSaving(false);
       }
@@ -353,6 +419,8 @@ export function BillingApp() {
       paymentMethod,
       discount,
       savedInvoiceId,
+      dbConfigured,
+      settings.invoicePrefix,
       notifyStatus,
       triggerPrint,
     ]
@@ -554,8 +622,8 @@ export function BillingApp() {
   }, [startSmartVoiceCommand, handleVoiceCommandExecution]);
 
   return (
-    <div className="min-h-screen py-4 sm:py-5 px-3 sm:px-6 lg:px-8">
-      <div className="max-w-6xl mx-auto">
+    <div className="print-page-shell min-h-screen py-4 sm:py-5 px-3 sm:px-6 lg:px-8">
+      <div className="print-page-shell max-w-6xl mx-auto">
         {!dbConfigured && (
           <div className="no-print mb-4 rounded-2xl bg-amber-500/15 border border-amber-500/40 px-4 py-3 text-xs sm:text-sm text-amber-200 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">

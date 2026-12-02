@@ -139,26 +139,135 @@ export async function bootstrapBillingData() {
         categoryName: catMap.get(s.category_id) || 'Workshop',
       }));
 
+    const localCounter = getLocalNextInvoiceNumber(settings.invoicePrefix, settings.nextInvoiceNumber);
+    const effectiveCounter = Math.max(settings.nextInvoiceNumber, localCounter);
+
     return {
       cloudReady: true,
-      settings,
+      settings: { ...settings, nextInvoiceNumber: effectiveCounter },
       services: dbServices.length > 0 ? dbServices : fallbackServices,
-      nextInvoiceNo: formatInvoiceNumber(settings.invoicePrefix, settings.nextInvoiceNumber),
+      nextInvoiceNo: formatInvoiceNumber(settings.invoicePrefix, effectiveCounter),
     };
   } catch (err) {
+    const localNext = getLocalNextInvoiceNumber(
+      DEFAULT_WORKSHOP_SETTINGS.invoicePrefix,
+      DEFAULT_WORKSHOP_SETTINGS.nextInvoiceNumber
+    );
     return {
       cloudReady: false,
       cloudError: isFirestoreNotReadyError(err)
         ? 'Cloud Firestore is not enabled yet in your Firebase project.'
         : err?.message || 'Unable to connect to Firebase Firestore.',
-      settings: { ...DEFAULT_WORKSHOP_SETTINGS, defaultDiscount: 0 },
+      settings: {
+        ...DEFAULT_WORKSHOP_SETTINGS,
+        nextInvoiceNumber: localNext,
+        defaultDiscount: 0,
+      },
       services: fallbackServices,
-      nextInvoiceNo: formatInvoiceNumber(
-        DEFAULT_WORKSHOP_SETTINGS.invoicePrefix,
-        DEFAULT_WORKSHOP_SETTINGS.nextInvoiceNumber
-      ),
+      nextInvoiceNo: formatInvoiceNumber(DEFAULT_WORKSHOP_SETTINGS.invoicePrefix, localNext),
     };
   }
+}
+
+const LOCAL_BILLS_KEY = 'ht_offline_bills_v1';
+const LOCAL_COUNTER_KEY = 'ht_offline_counter_v1';
+
+export function getLocalSavedBills() {
+  if (typeof window === 'undefined') return [];
+  try {
+    const parsed = JSON.parse(localStorage.getItem(LOCAL_BILLS_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function getLocalNextInvoiceNumber(prefix, defaultNum = 1001) {
+  if (typeof window === 'undefined') return defaultNum;
+  try {
+    const stored = parseInt(localStorage.getItem(LOCAL_COUNTER_KEY) || '', 10);
+    let candidate = Number.isFinite(stored) && stored > 0 ? stored : defaultNum;
+    const used = new Set(
+      getLocalSavedBills().map((b) => String(b.invoice_no || '').toLowerCase())
+    );
+    while (used.has(formatInvoiceNumber(prefix, candidate).toLowerCase())) {
+      candidate += 1;
+    }
+    return candidate;
+  } catch {
+    return defaultNum;
+  }
+}
+
+export function saveLocalBillFallback(payload, prefix = 'HT-') {
+  const validation = validateBillForSave({
+    invoiceNo: payload.invoiceNo,
+    billDate: payload.billDate,
+    custName: payload.custName,
+    custPhone: payload.custPhone,
+    vehNo: payload.vehNo,
+    items: payload.items,
+  });
+  if (!validation.isValid) {
+    const err = new Error(Object.values(validation.errors)[0] || 'Invalid invoice data.');
+    err.errors = validation.errors;
+    throw err;
+  }
+
+  const cleanInvoiceNo = String(payload.invoiceNo).trim();
+  const existing = getLocalSavedBills();
+  const duplicate = existing.find(
+    (b) => String(b.invoice_no || '').toLowerCase() === cleanInvoiceNo.toLowerCase()
+  );
+  if (duplicate) {
+    const nextNum = getLocalNextInvoiceNumber(prefix, 1001);
+    const err = new Error(`Invoice "${cleanInvoiceNo}" already exists locally.`);
+    err.code = 'DUPLICATE_INVOICE_NO';
+    err.suggestedInvoiceNo = formatInvoiceNumber(prefix, nextNum);
+    throw err;
+  }
+
+  const totals = calculateInvoiceTotals(validation.activeItems, Number(payload.discount || 0));
+  const now = new Date().toISOString();
+  const record = {
+    id: `local-${Date.now()}`,
+    invoice_no: cleanInvoiceNo,
+    invoice_date: payload.billDate || now.slice(0, 10),
+    customer_name_snapshot: String(payload.custName || '').trim(),
+    customer_mobile_snapshot: String(payload.custPhone || '').trim(),
+    vehicle_reg_no: normalizeVehicleReg(payload.vehNo),
+    vehicle_model: String(payload.vehModel || '').trim(),
+    subtotal: Number(totals.subtotal.toFixed(2)),
+    discount: Number(totals.appliedDiscount.toFixed(2)),
+    grand_total: Number(totals.grandTotal.toFixed(2)),
+    payment_method: payload.paymentMethod || 'cash',
+    items: validation.activeItems.map((it, idx) => {
+      const qty = roundCurrency(Number(it.qty) || 1);
+      const rate = roundCurrency(Number(it.rate) || 0);
+      return {
+        line_no: idx + 1,
+        particulars: String(it.desc).trim(),
+        quantity: Number(qty.toFixed(2)),
+        rate: Number(rate.toFixed(2)),
+        amount: Number(roundCurrency(qty * rate).toFixed(2)),
+      };
+    }),
+    created_at: now,
+  };
+
+  const nextList = [record, ...existing].slice(0, 300);
+  localStorage.setItem(LOCAL_BILLS_KEY, JSON.stringify(nextList));
+  const matchNum = cleanInvoiceNo.match(/(\d+)$/);
+  if (matchNum) {
+    localStorage.setItem(LOCAL_COUNTER_KEY, String(parseInt(matchNum[1], 10) + 1));
+  }
+  return record;
+}
+
+export function deleteLocalSavedBill(id) {
+  const next = getLocalSavedBills().filter((b) => b.id !== id);
+  localStorage.setItem(LOCAL_BILLS_KEY, JSON.stringify(next));
+  return next;
 }
 
 export async function saveCounterBill(payload) {
@@ -372,17 +481,8 @@ export async function getAdminSetupStatus() {
   }
 }
 
-export async function setupInitialAdmin(email, password) {
-  const { auth, db } = getDbOrThrow();
-  const lockBefore = await getDoc(doc(db, 'workshop_meta', 'auth_lock'));
-  if (lockBefore.exists()) {
-    throw new Error('An admin account is already configured. Please sign in instead.');
-  }
-
-  const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-  const uid = cred.user.uid;
+async function initializeOwnerAndSeeds(db, uid, email) {
   const now = new Date().toISOString();
-
   const batch = writeBatch(db);
   batch.set(doc(db, 'workshop_meta', 'auth_lock'), {
     ownerUid: uid,
@@ -396,7 +496,6 @@ export async function setupInitialAdmin(email, password) {
     created_at: now,
   });
 
-  // Seed default workshop settings, counter, categories, and 15 services if absent
   const settingsSnap = await getDoc(doc(db, 'workshop_settings', '1'));
   if (!settingsSnap.exists()) {
     batch.set(doc(db, 'workshop_settings', '1'), {
@@ -461,7 +560,26 @@ export async function setupInitialAdmin(email, password) {
   });
 
   await batch.commit();
-  return { uid, email: cred.user.email, role: 'admin' };
+}
+
+export async function setupInitialAdmin(email, password) {
+  const { auth, db } = getDbOrThrow();
+  const lockBefore = await getDoc(doc(db, 'workshop_meta', 'auth_lock'));
+  if (lockBefore.exists()) {
+    throw new Error('An admin account is already configured. Please sign in instead.');
+  }
+
+  let cred;
+  try {
+    cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  } catch (err) {
+    if (err?.code === 'auth/email-already-in-use') {
+      return signInAdmin(email, password);
+    }
+    throw err;
+  }
+  await initializeOwnerAndSeeds(db, cred.user.uid, cred.user.email || email.trim());
+  return { uid: cred.user.uid, email: cred.user.email, role: 'admin' };
 }
 
 export async function signInAdmin(email, password) {
@@ -469,6 +587,12 @@ export async function signInAdmin(email, password) {
   const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
   const adminSnap = await getDoc(doc(db, 'admins', cred.user.uid));
   if (!adminSnap.exists()) {
+    // If no admin has been locked yet, promote this first authenticated user cleanly
+    const lockSnap = await getDoc(doc(db, 'workshop_meta', 'auth_lock'));
+    if (!lockSnap.exists()) {
+      await initializeOwnerAndSeeds(db, cred.user.uid, cred.user.email || email.trim());
+      return { uid: cred.user.uid, email: cred.user.email, role: 'admin' };
+    }
     await signOut(auth);
     throw new Error('This account does not have workshop admin permissions.');
   }
